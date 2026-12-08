@@ -1,0 +1,218 @@
+// End-to-end tests of the run/task state machine in a real git repository, driven through the
+// same CLI the agents use.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { forge, git, makeRepo, samplePlan, writeFiles } from "./helpers.mjs";
+
+function newRunWithPlan(dir, plan = samplePlan()) {
+  const created = forge(dir, ["run", "new", "--goal", "Sum helper"]);
+  assert.equal(created.code, 0, created.stderr);
+  const { runId, planPath } = created.json;
+  fs.writeFileSync(path.join(dir, planPath), JSON.stringify(plan, null, 2));
+  return { runId, planPath };
+}
+
+test("happy path: plan → accept → build → verify → commit → complete → finish", () => {
+  const dir = makeRepo();
+  const { runId } = newRunWithPlan(dir);
+  assert.match(fs.readFileSync(path.join(dir, ".git/info/exclude"), "utf8"), /^\.forge\/$/m, ".forge is git-excluded");
+
+  assert.equal(forge(dir, ["plan", "validate", runId]).code, 0);
+  const accepted = forge(dir, ["plan", "accept", runId]);
+  assert.equal(accepted.code, 0, accepted.stderr);
+  assert.equal(accepted.json.branch, `forge/${runId}`);
+  assert.equal(git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(), `forge/${runId}`);
+  assert.equal(accepted.json.next.action, "build");
+  assert.deepEqual(accepted.json.next.tasks, ["T1"], "T2 waits for its dependency");
+
+  // T1
+  const started = forge(dir, ["task", "start", runId, "T1", "--json"]);
+  assert.equal(started.code, 0, started.stderr);
+  const brief = fs.readFileSync(path.join(dir, started.json.briefPath), "utf8");
+  assert.match(brief, /## Your one job\nCreate src\/sum\.js exporting a sum\(a, b\) function\./);
+  assert.match(brief, /task check .* T1/);
+  assert.match(brief, /- `src\/sum\.js`/);
+
+  // Starting a second task while one is in flight is refused (maxParallelBuilders = 1).
+  assert.notEqual(forge(dir, ["task", "start", runId, "T2"]).code, 0);
+
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) { return a + b; }\n" });
+  const dry = forge(dir, ["task", "check", runId, "T1"]);
+  assert.equal(dry.code, 0, dry.stdout);
+  assert.equal(dry.json.mechanical, "pass");
+  assert.equal(forge(dir, ["run", "status", runId, "--json"]).json.tasks.T1.status, "building", "check records nothing");
+
+  const verified = forge(dir, ["task", "verify", runId, "T1"]);
+  assert.equal(verified.code, 0, verified.stdout);
+  assert.deepEqual(verified.json.changedFiles, ["src/sum.js"]);
+  const verdict = forge(dir, ["task", "verdict", runId, "T1"]);
+  assert.equal(verdict.json.status, "verified");
+  assert.equal(verdict.json.next, "commit");
+  assert.equal(forge(dir, ["task", "next", runId]).json.action, "commit");
+  const committed = forge(dir, ["task", "commit", runId, "T1"]);
+  assert.equal(committed.code, 0, committed.stderr);
+  assert.match(git(dir, "log", "-1", "--format=%B"), /^forge\(T1\): Create sum helper/);
+  assert.match(git(dir, "log", "-1", "--format=%B"), /Forge-Run: /);
+
+  // T2
+  assert.deepEqual(committed.json.next.tasks, ["T2"]);
+  forge(dir, ["task", "start", runId, "T2"]);
+  writeFiles(dir, { "test/sum.test.js": 'import { test } from "node:test";\nimport assert from "node:assert";\nimport { sum } from "../src/sum.js";\ntest("sum", () => assert.equal(sum(2, 3), 5));\n', "package.json": '{"type":"module"}\n' });
+  // package.json is outside T2's file list → scope violation.
+  let v = forge(dir, ["task", "verify", runId, "T2"]);
+  assert.equal(v.json.mechanical, "fail");
+  assert.match(v.json.scopeProblems.join(), /outside the task's file list: package\.json/);
+  assert.equal(forge(dir, ["task", "verdict", runId, "T2"]).json.next, "retry");
+
+  // Retry: the new brief carries the failure.
+  const retry = forge(dir, ["task", "start", runId, "T2"]);
+  assert.match(retry.stdout, /Previous attempts FAILED/);
+  assert.match(retry.stdout, /package\.json/);
+  fs.rmSync(path.join(dir, "package.json"));
+  fs.renameSync(path.join(dir, "test/sum.test.js"), path.join(dir, "test/sum.test.mjs"));
+  // Wrong file name → file missing + out of scope.
+  v = forge(dir, ["task", "verify", runId, "T2"]);
+  assert.equal(v.json.mechanical, "fail");
+  fs.renameSync(path.join(dir, "test/sum.test.mjs"), path.join(dir, "test/sum.test.js"));
+  fs.writeFileSync(path.join(dir, "test/sum.test.js"), fs.readFileSync(path.join(dir, "test/sum.test.js"), "utf8").replace('"../src/sum.js"', '"../src/sum.mjs"'));
+  fs.renameSync(path.join(dir, "src/sum.js"), path.join(dir, "src/sum.mjs")); // break it on purpose
+  forge(dir, ["task", "verdict", runId, "T2"]);
+  fs.renameSync(path.join(dir, "src/sum.mjs"), path.join(dir, "src/sum.js"));
+
+  // Third (last) attempt: do it right.
+  forge(dir, ["task", "start", runId, "T2"]);
+  fs.writeFileSync(path.join(dir, "test/sum.test.js"), 'import { test } from "node:test";\nimport assert from "node:assert";\nimport { sum } from "../src/sum.js";\ntest("sum", () => assert.equal(sum(2, 3), 5));\n');
+  writeFiles(dir, { "package.json": '{"type":"module"}\n' });
+  git(dir, "add", "package.json");
+  git(dir, "commit", "-qm", "operator adds package.json"); // outside Forge, before verification
+  v = forge(dir, ["task", "verify", runId, "T2"]);
+  assert.equal(v.json.mechanical, "pass", JSON.stringify(v.json, null, 2));
+  assert.equal(forge(dir, ["task", "verdict", runId, "T2"]).json.status, "verified");
+  forge(dir, ["task", "commit", runId, "T2"]);
+  assert.equal(forge(dir, ["task", "next", runId]).json.action, "complete");
+
+  const rv = forge(dir, ["run", "verify", runId]);
+  assert.equal(rv.code, 0, rv.stdout);
+  const fin = forge(dir, ["run", "finish", runId]);
+  assert.equal(fin.json.status, "complete");
+  const report = fs.readFileSync(path.join(dir, fin.json.report), "utf8");
+  assert.match(report, /\| T2 \| Test sum helper \| done \| 3 \|/);
+  assert.match(report, /Failed attempts/);
+  assert.match(forge(dir, ["run", "status"]).stdout, /complete/, "status falls back to the latest finished run");
+});
+
+test("a task that fails every attempt becomes blocked and blocks its dependents", () => {
+  const dir = makeRepo();
+  const { runId } = newRunWithPlan(dir);
+  forge(dir, ["plan", "accept", runId]);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(forge(dir, ["task", "start", runId, "T1"]).code, 0);
+    forge(dir, ["task", "verify", runId, "T1"]);
+    forge(dir, ["task", "verdict", runId, "T1"]);
+  }
+  const next = forge(dir, ["task", "next", runId]).json;
+  assert.equal(next.action, "blocked");
+  assert.deepEqual(next.tasks.sort(), ["T1", "T2"]);
+  assert.match(next.message, /T2 \(depends on blocked T1\)/);
+  assert.notEqual(forge(dir, ["task", "start", runId, "T1"]).code, 0);
+});
+
+test("review criteria must be judged before a verdict, and a failed judgement fails the task", () => {
+  const dir = makeRepo();
+  const plan = samplePlan();
+  plan.tasks[0].acceptance.push({ id: "T1-AC2", description: "sum has no side effects such as logging", check: { type: "review" } });
+  const { runId } = newRunWithPlan(dir, plan);
+  forge(dir, ["plan", "accept", runId]);
+  forge(dir, ["task", "start", runId, "T1"]);
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) { console.log(a); return a + b; }\n" });
+  const v = forge(dir, ["task", "verify", runId, "T1"]);
+  assert.deepEqual(v.json.pendingReview, ["T1-AC2"]);
+  assert.match(v.json.next, /task judge/);
+  const early = forge(dir, ["task", "verdict", runId, "T1"]);
+  assert.notEqual(early.code, 0);
+  assert.match(early.stderr, /not judged yet: T1-AC2/);
+  assert.notEqual(forge(dir, ["task", "judge", runId, "T1", "T1-AC1", "pass", "--reason", "x"]).code, 0, "machine criteria cannot be judged");
+  assert.notEqual(forge(dir, ["task", "judge", runId, "T1", "T1-AC2", "pass"]).code, 0, "a reason is required");
+  forge(dir, ["task", "judge", runId, "T1", "T1-AC2", "fail", "--reason", "src/sum.js:1 calls console.log"]);
+  const verdict = forge(dir, ["task", "verdict", runId, "T1"]).json;
+  assert.equal(verdict.status, "failed");
+  assert.match(verdict.failures.join(), /console\.log/);
+});
+
+test("accept refuses a dirty tree and an invalid plan", () => {
+  const dir = makeRepo();
+  const { runId, planPath } = newRunWithPlan(dir);
+  writeFiles(dir, { "notes.txt": "wip" });
+  const dirty = forge(dir, ["plan", "accept", runId]);
+  assert.notEqual(dirty.code, 0);
+  assert.match(dirty.stderr, /uncommitted changes \(notes\.txt\)/);
+  fs.rmSync(path.join(dir, "notes.txt"));
+  const bad = samplePlan();
+  bad.tasks[0].objective = "Do one thing. Then another.";
+  fs.writeFileSync(path.join(dir, planPath), JSON.stringify(bad));
+  const invalid = forge(dir, ["plan", "accept", runId]);
+  assert.notEqual(invalid.code, 0);
+  assert.match(invalid.stderr, /PLAN INVALID/);
+  // Tooling directories never count as dirty.
+  writeFiles(dir, { ".opencode/agents/x.md": "x" });
+  fs.writeFileSync(path.join(dir, planPath), JSON.stringify(samplePlan()));
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+});
+
+test("resume requeues tasks left in flight", () => {
+  const dir = makeRepo();
+  const { runId } = newRunWithPlan(dir);
+  forge(dir, ["plan", "accept", runId]);
+  forge(dir, ["task", "start", runId, "T1"]);
+  const r = forge(dir, ["run", "resume"]);
+  assert.deepEqual(r.json.requeued, ["T1"]);
+  assert.equal(r.json.next.action, "build");
+  assert.equal(forge(dir, ["run", "status", runId, "--json"]).json.tasks.T1.status, "failed");
+});
+
+test("plan amend appends validated tasks to an accepted plan", () => {
+  const dir = makeRepo();
+  const { runId } = newRunWithPlan(dir);
+  forge(dir, ["plan", "accept", runId]);
+  const amendment = [
+    {
+      id: "I1",
+      title: "Document sum",
+      objective: "Add a JSDoc comment to sum.",
+      files: { create: [], modify: ["src/sum.js"], read: [] },
+      dependsOn: ["T1"],
+      instructions: ["Add /** Adds two numbers. */ above sum."],
+      acceptance: [{ id: "I1-AC1", description: "sum has a JSDoc comment above it", check: { type: "file_contains", path: "src/sum.js", pattern: "/\\*\\*" } }],
+    },
+  ];
+  fs.writeFileSync(path.join(dir, "amend.json"), JSON.stringify(amendment));
+  const dry = forge(dir, ["plan", "amend", runId, "amend.json", "--dry-run"]);
+  assert.equal(dry.code, 0, dry.stderr);
+  assert.equal(forge(dir, ["plan", "show", runId]).json.tasks.length, 2, "dry run changes nothing");
+  assert.equal(forge(dir, ["plan", "amend", runId, "amend.json"]).code, 0);
+  assert.equal(forge(dir, ["plan", "show", runId]).json.tasks.length, 3);
+  assert.equal(forge(dir, ["run", "status", runId, "--json"]).json.tasks.I1.status, "pending");
+  const again = forge(dir, ["plan", "amend", runId, "amend.json"]);
+  assert.match(again.stderr, /already in the plan: I1/);
+});
+
+test("builder-reported failure counts as an attempt", () => {
+  const dir = makeRepo();
+  const { runId } = newRunWithPlan(dir);
+  forge(dir, ["plan", "accept", runId]);
+  forge(dir, ["task", "start", runId, "T1"]);
+  const f = forge(dir, ["task", "fail", runId, "T1", "--reason", "src/ is read-only"]);
+  assert.equal(f.json.next, "retry");
+  assert.match(forge(dir, ["task", "start", runId, "T1"]).stdout, /builder reported: src\/ is read-only/);
+});
+
+test("CLI errors are reported on stderr with a non-zero exit", () => {
+  const dir = makeRepo();
+  const r = forge(dir, ["task", "start", "nope", "T1"]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /Run "nope" not found/);
+  assert.equal(forge(dir, ["frobnicate"]).code, 1);
+  assert.match(forge(dir, ["run", "new", "--goal", "../../etc"]).json.runId, /^\d{8}-\d{6}-etc$/);
+});

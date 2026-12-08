@@ -1,0 +1,31 @@
+{
+  "name": "oc-forge",
+  "version": "1.0.0",
+  "description": "Forge for OpenCode: plan -> build -> verify -> integrate -> review, with single-purpose subagents and Azure DevOps PR review.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "oc-forge": "bin/oc-forge.mjs"
+  },
+  "files": [
+    "bin",
+    "forge",
+    "docs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node --test test/e2e/*.test.mjs",
+    "check": "node --test test/*.test.mjs && node bin/oc-forge.mjs render-check"
+  },
+  "keywords": [
+    "opencode",
+    "agents",
+    "code-review",
+    "azure-devops",
+    "forge"
+  ]
+}
