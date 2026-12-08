@@ -11,6 +11,8 @@
       "*": "deny",
       "{{FORGE}} review add*": "allow",
       "{{FORGE}} review show*": "allow",
+      "{{FORGE}} memory search*": "allow",
+      "{{FORGE}} memory read*": "allow",
       "git diff*": "allow",
       "git show*": "allow",
       "git log*": "allow",

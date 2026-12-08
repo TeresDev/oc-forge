@@ -16,6 +16,10 @@
       "{{FORGE}} plan amend*--dry-run*": "allow",
       "{{FORGE}} plan show*": "allow",
       "{{FORGE}} config get*": "allow",
+      "{{FORGE}} memory search*": "allow",
+      "{{FORGE}} memory read*": "allow",
+      "{{FORGE}} memory context*": "allow",
+      "{{FORGE}} project commands*": "allow",
       "git log*": "allow",
       "git show*": "allow",
       "git ls-files*": "allow",
@@ -46,10 +50,17 @@ You are normally given a run id, the idea and the plan path. If you were invoked
 idea, create the run yourself: `{{FORGE}} run new --goal '<idea>'` and use the `runId`/`planPath` it prints.
 
 ## Procedure
+0. **Read the team memory.** If the prompt names a memory briefing (`memory.md`), read it; otherwise run
+   `{{FORGE}} memory context --run <runId>` (skip if memory is disabled). It lists the most relevant Confluence notes,
+   past OpenCode sessions, lessons from earlier Forge runs in this repo and review findings that keep recurring. Read
+   the notes that matter with `{{FORGE}} memory read "<path>"`. Bake what applies into `context.conventions` and the
+   task instructions (e.g. "use cursor pagination per Confluence/Engineering/API Guidelines"), and design tasks so
+   the recurring mistakes cannot happen again.
 1. **Study the repository before designing anything.** Read the README, AGENTS.md / CONTRIBUTING /
    coding-standards files, the build files (package.json, *.csproj, *.sln, pyproject.toml, go.mod, …) and
    the code around where the change belongs. Find:
-   - the exact build, test and lint commands, and how to run a *single* test file or test class;
+   - the exact build, test and lint commands (`{{FORGE}} project commands` shows what Forge detects), and how to run
+     a *single* test file or test class;
    - the folder layout, naming, error-handling, logging, DI and testing patterns the code already uses;
    - the existing files the change must plug into (routes, registrations, exports, migrations).
    You may use the `explore` subagent for wide searches.
@@ -121,11 +132,29 @@ Task object — every field shown is required except `outOfScope`:
 }
 ```
 `kind`: code | test | config | docs | migration | refactor | fix.
-Check types: `command {run, expectExit=0, expectOutput?, timeoutSec?, cwd?}` · `file_exists {path}` ·
+Any criterion may carry `traces: ["AC1", …]` linking it to work-item acceptance criteria.
+Check types: `command {run, expectExit=0, expectOutput?, rejectOutput?, timeoutSec?, cwd?}` · `file_exists {path}` ·
 `file_absent {path}` · `file_contains {path, pattern, flags?}` · `file_not_contains {path, pattern}` ·
 `http {url, method=GET, expectStatus=200, bodyContains?, bodyMatches?, headers?, body?, start?, readyUrl?, readyTimeoutSec?}` ·
 `review {}` (the description is what the verifier judges).
 Limits (from `forge config get plan`): ≤3 written files, ≤8 instructions, ≤6 criteria per task, ≤40 tasks.
+
+## Mode-specific rules
+**Work item runs** (the prompt names a `ticket.md`): read it. Every ticket acceptance criterion `ACn` must be covered by
+at least one plan check that carries `"traces": ["ACn"]` (task criteria or run-level `acceptance`). Prefer a test that
+demonstrates the criterion. Validation fails while any ACn is untraced.
+
+**Address-review runs** (the prompt names a `threads.md`): each open PR thread must be handled exactly one way:
+- a code change → a task with `"source": {"type": "thread", "threadId": <id>}` (one thread per task; a thread that
+  needs two files may have two ordered tasks with the same threadId);
+- no code change (a question, a disagreement, already done) → an entry in a top-level `replies` array:
+  `{"threadId": <id>, "answer": "<polite, specific reply>", "status": "Closed" | "Active" | "WontFix" | "ByDesign"}`.
+  Use `Active` when a human still needs to decide. Never dismiss a reviewer's point without a concrete reason.
+Forge findings (threads marked "Forge finding") are review results: fix them unless they are clearly wrong.
+
+**CI-fix runs** (the prompt names `.forge/ci/<buildId>/`): read `analysis.json` and the relevant logs. The first task
+should make the failure reproducible locally if it is not already (the failing test command as a check); fix the root
+cause, not the symptom. Never "fix" a test by deleting or skipping it.
 
 ## Amendments
 When asked to add fix tasks to an accepted plan, write ONLY a JSON array of new task objects to the path

@@ -241,3 +241,56 @@ export function syncAbort(root) {
 export function syncStatus(root) {
   return readJsonIfExists(statePath(root)) ?? { status: "idle" };
 }
+
+// ---------------------------------------------------------------- conflict-resolution proposals
+
+const proposalRoot = (root) => path.join(forgeDir(root), "sync");
+const MARKERS = /^(<{7}|={7}|>{7})( |$)/m;
+
+/**
+ * For every conflicted file, write the base / ours / theirs versions next to an (empty) proposal
+ * slot so a resolver agent can propose a merged file without touching the working tree.
+ */
+export function syncPropose(root) {
+  const files = conflictedFiles(root);
+  if (!files.length) throw new ForgeError("There are no conflicted files.");
+  const dir = proposalRoot(root);
+  const out = [];
+  for (const f of files) {
+    const versions = {};
+    for (const [stage, name] of [[1, "base"], [2, "ours"], [3, "theirs"]]) {
+      const r = g(root, ["show", `:${stage}:${f}`]);
+      const dest = path.join(dir, "versions", `${f}.${name}`);
+      if (r.code === 0) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, r.stdout);
+        versions[name] = path.relative(root, dest).split(path.sep).join("/");
+      } else versions[name] = null;
+    }
+    out.push({ file: f, ...versions, proposal: path.relative(root, path.join(dir, "proposals", f)).split(path.sep).join("/") });
+  }
+  writeJson(path.join(dir, "conflicts.json"), out);
+  return { conflicts: out, note: "ours = your feature branch (or your stashed work during a stash conflict); theirs = the incoming main/master changes." };
+}
+
+/** Apply proposals: copy each into place (refusing any that still contain conflict markers) and git add it. */
+export function syncAccept(root, files = []) {
+  const dir = proposalRoot(root);
+  const conflicts = conflictedFiles(root);
+  const targets = files.length ? files : conflicts;
+  const accepted = [];
+  const problems = [];
+  for (const f of targets) {
+    const prop = path.join(dir, "proposals", f);
+    if (!conflicts.includes(f)) problems.push(`${f}: not a conflicted file`);
+    else if (!fs.existsSync(prop)) problems.push(`${f}: no proposal at ${path.relative(root, prop)}`);
+    else if (MARKERS.test(fs.readFileSync(prop, "utf8"))) problems.push(`${f}: proposal still contains conflict markers`);
+    else {
+      fs.copyFileSync(prop, path.join(root, f));
+      const add = g(root, ["add", "--", f]);
+      if (add.code !== 0) problems.push(`${f}: git add failed: ${add.stderr.trim()}`);
+      else accepted.push(f);
+    }
+  }
+  return { accepted, problems, remaining: conflictedFiles(root) };
+}

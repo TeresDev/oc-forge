@@ -78,7 +78,15 @@ Restart OpenCode after installing.
 
 | Command | What it does |
 |---|---|
-| `/forge <idea>` | Full pipeline: plan → build → verify → integrate → review → finish |
+| `/forge <idea>` | Full pipeline: plan → critique → build → verify → integrate → review → finish |
+| `/forge-ticket <work item id>` | Same pipeline from an Azure Boards work item. Each acceptance criterion must be traced by a check; commits mention `#id`; the PR is linked to the work item |
+| `/forge-pr` | Ready to raise: sync with main/master → build/test/lint + secret scan → push → create the PR (generated description, linked work items) → review it |
+| `/forge-address-review <PR>` | Work through a PR's open comments: one verified fix per actionable thread on the PR branch, push, then reply on every thread (fixed → Fixed, answered → Closed or left Active) |
+| `/forge-ci [build id]` | Triage a failed pipeline run (logs through the pipelines tools). Build/test/lint failures become a fix run; infrastructure or flaky failures are reported, not "fixed" |
+| `/forge-deps [--min-severity high]` | Scan NuGet and npm for vulnerable packages and patch them, one upgrade per task, each verified (advisory gone, build/tests still pass) |
+| `/forge-release-notes [from] [to]` | Release notes from merged PRs, conventional commits and work-item titles (default: last tag → HEAD); a copy goes to the vault |
+| `/forge-wiki <page> [runId]` | Update an Azure DevOps wiki page from a Forge run or described changes |
+| `/forge-memory <question>` | Answer from the team's Obsidian vault (Confluence notes, past OpenCode sessions, Forge lessons) |
 | `/forge-plan <idea>` | Plan only, with the planner (its own model). Ends with `PLAN VALID` and a run id |
 | `/forge-build [runId]` | Accept and build a planned run (default: the current run) |
 | `/forge-resume [runId]` | Requeue tasks a crashed session left in flight, then continue |
@@ -90,6 +98,30 @@ Headless: `opencode run --command forge-review 1234`, or `opencode run --agent f
 
 Run `/forge-review` from a clone of the PR's repository. Forge fetches the PR branches into
 `refs/forge-review/<id>/*` and reads files at the PR commit, so your checkout and branches are never touched.
+
+## Team memory: your Obsidian vault
+
+Forge treats your local Obsidian vault as the team's memory. That vault holds the company's Confluence notes and your
+OpenCode sessions.
+
+* **Finding the vault:** `$FORGE_VAULT`, then `memory.vault` in `forge.json`, then Obsidian's own vault registry (the
+  open vault, or the most recently used one; pick a specific one with `memory.vaultName`). Check it with
+  `node .opencode/forge/bin/forge.mjs memory status`.
+* **Reading** works across the whole vault: a cached BM25 search over titles, headings, tags, aliases, folder names
+  and text. Folders whose names look like OpenCode session folders are auto-detected, or you can set them with
+  `memory.sessionFolders`.
+  * **The planner** reads a briefing before planning: relevant company notes, related past sessions, lessons from
+    earlier Forge runs in the repo, and review findings that keep recurring. It applies them as conventions and
+    instructions.
+  * **Reviewers** get the same briefing in their context and can search and read notes. Findings based on a note cite it.
+  * **Any agent** can use the `forge-memory` skill (or `/forge-memory`) to answer questions from the vault.
+* **Writing** happens only inside `<vault>/Forge/<repo>/`. Nothing else in the vault is ever modified.
+  * a note for every run, linked from a repo hub note;
+  * `Lessons.md`, which records failures that builders later fixed;
+  * `Review patterns.md`, which counts findings that recur across reviews;
+  * agent notes (`Notes/`) and release notes.
+
+  Set `memory.write: false` for read-only use, or `FORGE_MEMORY=off` to disable memory entirely.
 
 ## Syncing your feature branch with main/master
 
@@ -119,6 +151,8 @@ PR you asked for.
 
 | Lens (subagent) | Looks for |
 |---|---|
+| `forge-review-tests` | New or changed behaviour that no test would catch if it broke, and weak tests (no real assertion, skipped, timing-dependent) |
+| `forge-review-migrations` *(only when migrations/SQL change)* | Data loss, table-locking operations, missing rollback, deploy-order (expand/contract) problems, EF Core snapshot drift |
 | `forge-review-standards` | Code quality and design against your **coding standards**: CODING_STANDARDS, CONTRIBUTING, AGENTS.md, .editorconfig, linter/analyzer configs, or the language's accepted conventions when none exist |
 | `forge-review-consistency` | Code quality and design **in line with the app**: layering, reuse of existing helpers, DI/logging/error/API/data/test patterns. Each finding cites an existing example |
 | `forge-review-risk` | **Errors, endpoint failures, vulnerabilities, regressions**: unhandled exceptions, missing awaits, broken contracts and status codes, missing validation/authz, injection, XSS, SSRF, path traversal, secrets, unsafe deserialisation, breaking migrations |
@@ -142,6 +176,18 @@ After a `/forge` build, the same review runs on the run's diff. Findings are pos
 if `delivery.createPullRequest` is on). Findings at or above `review.autoFixUpTo` (default **P1**) become fix tasks,
 which are built, verified and re-reviewed once (`review.maxFixRounds`).
 
+## Other agents and skills
+
+* **`forge-plan-critic`** checks every plan before it's accepted. It asks whether the checks would still pass if the
+  implementation were wrong, and whether any part of the goal, ticket or PR thread is uncovered. A `revise` verdict
+  blocks `plan accept` until the plan changes (at most 2 rounds).
+* **`forge-conflict-resolver`** is used by `forge-sync` on merge conflicts. It proposes a merged file per conflict
+  under `.forge/sync/proposals/`. You approve each one, then `forge sync --accept` applies it (it refuses proposals
+  that still contain conflict markers) and `--continue` finishes.
+* **Skills** usable by any OpenCode agent: `forge-sync`, `forge-memory`, `forge-debugging` (systematic root-cause
+  procedure, used by builders after repeated failures), `forge-tdd` and `forge-verification` (evidence before
+  claiming done). The last three are written in the spirit of obra/superpowers' skills; the text is original.
+
 ## Configuration
 
 The install-level config is `.opencode/forge/forge.json`; a project override is `forge.json` at the repository root.
@@ -157,7 +203,7 @@ State is written atomically after each transition, so `/forge-resume` picks up e
 ## Development
 
 ```bash
-npm test                                   # 55 unit/integration tests (real git repos, real processes)
+npm test                                   # 77 unit/integration tests (real git repos, real processes)
 OPENCODE_BIN=$(which opencode) npm run test:e2e
 ```
 The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible API gateway and a mock Azure DevOps MCP server. It proves that:
@@ -167,6 +213,7 @@ The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible
 * the whole pipeline (plan → build → verify → commit → integrate → three parallel reviewers → rank → finish) runs with no permission refusals;
 * `/forge-review 42` posts correctly anchored comments and a summary through the MCP tools;
 * builders' `git commit` is denied;
-* `/forge-sync` makes OpenCode's default agent load the `forge-sync` skill and sync a dirty feature branch with an updated main.
+* `/forge-sync` makes OpenCode's default agent load the `forge-sync` skill and sync a dirty feature branch with an updated main;
+* `/forge-address-review` plans a fix and a reply, passes the plan critic, builds and pushes on the PR branch, and replies Fixed/Closed on the threads.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.

@@ -68,7 +68,7 @@ export function writesOf(task) {
  * declaring a dependency, because a finished task can no longer run in parallel with anything.
  * @returns {{errors: {path: string, message: string}[], warnings: {path: string, message: string}[], plan: object}}
  */
-export function validatePlan(rawPlan, cfg, { settled = new Set() } = {}) {
+export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null, threads = null } = {}) {
   const limits = cfg.plan;
   const errors = [];
   const warnings = [];
@@ -174,8 +174,50 @@ export function validatePlan(rawPlan, cfg, { settled = new Set() } = {}) {
     }
   }
 
+  // Work-item traceability: every acceptance criterion of the ticket is covered by ≥1 check.
+  if (ticket?.criteria?.length) {
+    const known = new Set(ticket.criteria.map((c) => c.id));
+    const covered = new Set();
+    const allCriteria = [...plan.acceptance, ...plan.tasks.filter(isPlainObject).flatMap((t) => t.acceptance)];
+    for (const c of allCriteria) {
+      if (!isPlainObject(c)) continue;
+      if (c.traces !== undefined && !Array.isArray(c.traces)) err(`criterion ${c.id}`, "`traces` must be an array of ticket criterion ids, e.g. [\"AC1\"].");
+      for (const t of c.traces ?? []) {
+        if (!known.has(t)) err(`criterion ${c.id}`, `traces unknown ticket criterion "${t}". Ticket criteria: ${[...known].join(", ")}.`);
+        else covered.add(t);
+      }
+    }
+    const missing = [...known].filter((k) => !covered.has(k));
+    if (missing.length) {
+      err("acceptance", `Ticket #${ticket.id} acceptance criteria not covered by any check: ${missing.map((m) => `${m} ("${ticket.criteria.find((c) => c.id === m).text.slice(0, 80)}")`).join("; ")}. Add \`traces\` to the criteria that verify them.`);
+    }
+  }
+
+  // PR review threads (address mode): each active thread is fixed by a task or answered by a reply.
+  if (threads) {
+    const ids = new Set(threads.map((t) => t.threadId));
+    const handled = new Set();
+    for (const t of plan.tasks.filter(isPlainObject)) {
+      const tid = t.source?.threadId;
+      if (tid === undefined) continue;
+      if (!ids.has(tid)) err(`task ${t.id}`, `source.threadId ${tid} is not an active thread of this PR.`);
+      handled.add(tid);
+    }
+    const replies = Array.isArray(rawPlan.replies) ? rawPlan.replies : [];
+    replies.forEach((r, i) => {
+      if (!isPlainObject(r) || !ids.has(r.threadId)) return err(`replies[${i}]`, `threadId ${r?.threadId} is not an active thread of this PR.`);
+      if (!nonEmptyString(r.answer)) err(`replies[${i}]`, "A reply needs `answer` text.");
+      if (r.status !== undefined && !THREAD_STATUSES.includes(r.status)) err(`replies[${i}]`, `status must be one of ${THREAD_STATUSES.join(", ")}.`);
+      handled.add(r.threadId);
+    });
+    const open = [...ids].filter((id) => !handled.has(id));
+    if (open.length) err("tasks/replies", `Active PR thread(s) ${open.join(", ")} have neither a fix task (source.threadId) nor an entry in \`replies\`.`);
+  }
+
   return { errors, warnings, plan };
 }
+
+export const THREAD_STATUSES = ["Active", "Fixed", "WontFix", "Closed", "ByDesign", "Pending"];
 
 function validateObjective(t, label, limits, err, warn) {
   if (!nonEmptyString(t.objective)) {
@@ -253,6 +295,7 @@ function validateCriterion(c, at, ids, limits, err, warn, task) {
       for (const d of DANGEROUS_COMMANDS) if (d.re.test(ch.run)) err(label, `command "${ch.run}" ${d.why}; checks must be read-only.`);
       if (!Number.isInteger(ch.expectExit)) err(label, "command check `expectExit` must be an integer.");
       if (ch.expectOutput !== undefined) regexOk(ch.expectOutput, label, "expectOutput", err);
+      if (ch.rejectOutput !== undefined) regexOk(ch.rejectOutput, label, "rejectOutput", err);
       break;
     }
     case "file_exists":

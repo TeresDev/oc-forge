@@ -88,7 +88,10 @@ export function resolveRunId(root, maybe, { anyStatus = false } = {}) {
 
 // ---------------------------------------------------------------- run lifecycle
 
-export function newRun(root, goal) {
+/**
+ * @param {{mode?: "idea"|"ticket"|"address"|"ci"|"deps", noBranch?: boolean, ticketId?: number, prId?: number}} [opts]
+ */
+export function newRun(root, goal, opts = {}) {
   if (!goal || !String(goal).trim()) throw new ForgeError("`--goal` is required: describe the idea to build.");
   G.ensureExcluded(root);
   let runId = `${stamp()}-${slugify(goal, 32)}`;
@@ -101,6 +104,10 @@ export function newRun(root, goal) {
     tasks: {},
     reviews: [],
     fixRounds: 0,
+    mode: opts.mode ?? "idea",
+    noBranch: Boolean(opts.noBranch),
+    ...(opts.ticketId ? { ticketId: opts.ticketId } : {}),
+    ...(opts.prId ? { prId: opts.prId } : {}),
   };
   fs.mkdirSync(runDir(root, runId), { recursive: true });
   saveState(root, state);
@@ -108,9 +115,18 @@ export function newRun(root, goal) {
   return { runId, runDir: runDir(root, runId), planPath: planPath(root, runId) };
 }
 
+/** Extra validation context a run carries: its work item and (address mode) its PR threads. */
+export function runValidationContext(root, runId) {
+  const dir = runDir(root, runId);
+  return {
+    ticket: readJsonIfExists(path.join(dir, "ticket.json"), null),
+    threads: readJsonIfExists(path.join(dir, "threads.json"), null),
+  };
+}
+
 export function validateRunPlan(root, runId, cfg) {
   const plan = readJson(planPath(root, runId));
-  return validatePlan(plan, cfg);
+  return validatePlan(plan, cfg, runValidationContext(root, runId));
 }
 
 /**
@@ -122,6 +138,10 @@ export function acceptPlan(root, runId, cfg, { allowDirty = false } = {}) {
   if (state.status !== "planning") throw new ForgeError(`Run ${runId} is already "${state.status}"; the plan was accepted earlier.`);
   const result = validateRunPlan(root, runId, cfg);
   if (result.errors.length) throw new ForgeError(formatValidation(result));
+  const critique = latestCritique(root, runId);
+  if (critique && critique.verdict === "revise" && fs.statSync(planPath(root, runId)).mtimeMs <= Date.parse(critique.at)) {
+    throw new ForgeError(`The plan critic asked for revisions (${critique.issues.filter((i) => i.severity === "blocking").length} blocking issue(s)) and the plan has not changed since. Revise the plan, or record a new critique.`);
+  }
 
   const dirty = G.dirtyFiles(root).filter((f) => !matchesAny(f, TOOLING_PATHS));
   if (dirty.length && !allowDirty && !cfg.run.allowDirtyTree) {
@@ -135,7 +155,7 @@ export function acceptPlan(root, runId, cfg, { allowDirty = false } = {}) {
   state.baseSha = G.headSha(root);
   state.baseBranch = G.currentBranch(root);
   if (!state.baseSha) throw new ForgeError("The repository has no commits yet. Make an initial commit first.");
-  if (cfg.run.createBranch) {
+  if (cfg.run.createBranch && !state.noBranch) {
     const branch = `${cfg.run.branchPrefix}${runId}`;
     if (G.branchExists(root, branch)) throw new ForgeError(`Branch ${branch} already exists.`);
     G.git(root, ["checkout", "-q", "-b", branch]);
@@ -166,7 +186,7 @@ export function amendPlan(root, runId, rawTasks, cfg, { dryRun = false } = {}) {
   const settled = new Set(Object.entries(state.tasks).filter(([, t]) => t.status === "done").map(([id]) => id));
   const merged = { ...plan, tasks: [...plan.tasks, ...added] };
   const limits = { ...cfg, plan: { ...cfg.plan, maxTasks: cfg.plan.maxTasks + 10 } };
-  const result = validatePlan(merged, limits, { settled });
+  const result = validatePlan(merged, limits, { settled, ...runValidationContext(root, runId) });
   if (result.errors.length) throw new ForgeError(formatValidation(result));
   if (dryRun) return { valid: true, added: added.map((t) => t.id), warnings: result.warnings };
   savePlan(root, runId, result.plan);
@@ -471,7 +491,8 @@ export function commitTask(root, runId, taskId, cfg) {
     G.git(root, ["add", "-A", "--", ...scope.inScope]);
     const staged = G.git(root, ["diff", "--cached", "--name-only"]).stdout.trim();
     if (staged) {
-      const msg = `forge(${taskId}): ${task.title}\n\n${task.objective}\n\nForge-Run: ${runId}\nForge-Task: ${taskId}`;
+      const wi = state.ticketId ? `\nWork-Item: #${state.ticketId}` : "";
+      const msg = `forge(${taskId}): ${task.title}${state.ticketId ? ` #${state.ticketId}` : ""}\n\n${task.objective}\n\nForge-Run: ${runId}\nForge-Task: ${taskId}${wi}`;
       G.git(root, ["commit", "-q", "-m", msg]);
       sha = G.headSha(root);
     }
@@ -620,7 +641,7 @@ Reply with exactly one of:
 export function describeCheck(ch) {
   switch (ch.type) {
     case "command":
-      return `\`${ch.run}\` exits ${ch.expectExit}${ch.expectOutput ? ` and output matches /${ch.expectOutput}/` : ""}`;
+      return `\`${ch.run}\` exits ${ch.expectExit}${ch.expectOutput ? ` and output matches /${ch.expectOutput}/` : ""}${ch.rejectOutput ? ` and output does NOT match /${ch.rejectOutput}/` : ""}`;
     case "file_exists":
       return `\`${ch.path}\` exists`;
     case "file_absent":
@@ -636,4 +657,35 @@ export function describeCheck(ch) {
     default:
       return ch.type;
   }
+}
+
+// ---------------------------------------------------------------- plan critique
+
+export function latestCritique(root, runId) {
+  const dir = path.join(runDir(root, runId), "critiques");
+  if (!fs.existsSync(dir)) return null;
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort();
+  return files.length ? readJson(path.join(dir, files.at(-1))) : null;
+}
+
+/** Record the plan critic's verdict: {verdict: "approve"|"revise", issues: [{taskId?, severity, problem, suggestion}]}. */
+export function recordCritique(root, runId, raw) {
+  loadState(root, runId);
+  if (!raw || typeof raw !== "object") throw new ForgeError("Critique must be a JSON object {verdict, issues}.");
+  if (!["approve", "revise"].includes(raw.verdict)) throw new ForgeError('`verdict` must be "approve" or "revise".');
+  const issues = Array.isArray(raw.issues) ? raw.issues : [];
+  const errs = [];
+  issues.forEach((i, n) => {
+    if (!i || !["blocking", "minor"].includes(i.severity)) errs.push(`issues[${n}].severity must be "blocking" or "minor"`);
+    if (!i?.problem || String(i.problem).trim().length < 15) errs.push(`issues[${n}].problem must explain the problem`);
+  });
+  if (raw.verdict === "revise" && !issues.some((i) => i?.severity === "blocking")) errs.push('a "revise" verdict needs at least one blocking issue');
+  if (raw.verdict === "approve" && issues.some((i) => i?.severity === "blocking")) errs.push('an "approve" verdict cannot have blocking issues');
+  if (errs.length) throw new ForgeError(`Critique rejected:\n${errs.map((e) => `  ✗ ${e}`).join("\n")}`);
+  const dir = path.join(runDir(root, runId), "critiques");
+  const n = fs.existsSync(dir) ? fs.readdirSync(dir).length + 1 : 1;
+  const rec = { verdict: raw.verdict, issues, at: nowIso() };
+  writeJson(path.join(dir, `critique-${String(n).padStart(2, "0")}.json`), rec);
+  event(root, runId, "plan.critique", { verdict: rec.verdict, blocking: issues.filter((i) => i.severity === "blocking").length });
+  return { round: n, ...rec };
 }

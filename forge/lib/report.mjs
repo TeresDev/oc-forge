@@ -3,7 +3,7 @@ import path from "node:path";
 import { loadMeta } from "./review.mjs";
 import { loadPlan, loadState } from "./run.mjs";
 import { runDir } from "./paths.mjs";
-import { readJsonl, writeText } from "./util.mjs";
+import { readJsonIfExists, readJsonl, writeText } from "./util.mjs";
 
 export function writeReport(root, runId) {
   const state = loadState(root, runId);
@@ -32,6 +32,16 @@ export function writeReport(root, runId) {
         for (const h of state.tasks[t.id].history.filter((x) => x.failures?.length)) {
           L.push(`- **${t.id}** attempt ${h.attempt}: ${h.failures.map((f) => f.split("\n")[0]).join("; ")}`);
         }
+      }
+    }
+    const ticket = readJsonIfExists(path.join(runDir(root, runId), "ticket.json"));
+    if (ticket?.criteria?.length) {
+      L.push("", `## Work item #${ticket.id} traceability`, "", "| Ticket criterion | Verified by | Result |", "|---|---|---|");
+      const all = [...plan.acceptance.map((c) => ({ c, task: null })), ...tasks.flatMap((t) => t.acceptance.map((c) => ({ c, task: t })))];
+      for (const ac of ticket.criteria) {
+        const by = all.filter(({ c }) => (c.traces ?? []).includes(ac.id));
+        const ok = by.length && by.every(({ task, c }) => (task ? state.tasks[task.id]?.status === "done" : (state.runVerification?.results ?? []).find((r) => r.id === c.id)?.status === "pass"));
+        L.push(`| **${ac.id}** ${ac.text.replace(/\|/g, "\\|").slice(0, 120)} | ${by.map(({ c }) => c.id).join(", ") || "—"} | ${ok ? "✅" : "❌"} |`);
       }
     }
     if (state.runVerification) {

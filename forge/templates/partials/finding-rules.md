@@ -1,6 +1,9 @@
 ## How to work
 1. Read the `context.md` named in your prompt: it lists every changed file with its added line numbers
    and the coding-standards files present. Then read `diff.patch`.
+   `context.md` ends with a **team memory** briefing from the Obsidian vault (Confluence standards, past sessions,
+   findings that keep recurring in this repo). Use `{{FORGE}} memory search "<words>"` / `memory read "<path>"` for
+   more, and cite a note path in `reference` when a finding rests on it. Recurring findings deserve extra attention.
 2. Look at the code around each change, not just the changed lines: callers, the rest of the file, the
    tests. When your prompt says files must be read at a commit, use
    `git show <commit>:<path> | nl -ba | sed -n '<from>,<to>p'` — the working tree may be a different branch.

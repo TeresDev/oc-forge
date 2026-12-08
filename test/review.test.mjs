@@ -51,7 +51,7 @@ const finding = (o) => ({
   ...o,
 });
 
-test("PR review: init → prepare → add (3 lenses) → rank → record", () => {
+test("PR review: init → prepare → add (4 lenses) → rank → record", () => {
   const { clone, sourceSha } = prFixture();
   const init = forge(clone, ["review", "init", "--pr", "https://dev.azure.com/contoso/Shop/_git/orders/pullrequest/42"]);
   assert.equal(init.code, 0, init.stderr);
@@ -70,7 +70,7 @@ test("PR review: init → prepare → add (3 lenses) → rank → record", () =>
   assert.equal(prep.json.source, sourceSha);
   assert.equal(prep.json.files, 2);
   assert.equal(prep.json.pr.repositoryId, "0f0f-guid");
-  assert.deepEqual(Object.keys(prep.json.lenses), ["standards", "consistency", "risk"]);
+  assert.deepEqual(Object.keys(prep.json.lenses), ["standards", "consistency", "risk", "tests"]);
   assert.equal(prep.json.lenses.risk.agent, "forge-review-risk");
   assert.match(prep.json.lenses.risk.prompt, new RegExp(`git show ${sourceSha.slice(0, 12)}`), "clone is on main, so lenses must read the PR commit");
   assert.match(prep.json.lenses.risk.prompt, /review add pr-42-.* --lens risk/);
@@ -106,6 +106,7 @@ test("PR review: init → prepare → add (3 lenses) → rank → record", () =>
     finding({ file: null, line: null, severity: "medium", confidence: "high", category: "testing", title: "No tests for the new endpoint", detail: "The change adds a database-backed endpoint without any test covering found or missing orders." }),
   ]));
   assert.equal(forge(clone, ["review", "add", reviewId, "--lens", "consistency", "--file", "c.json"]).code, 0);
+  assert.equal(forge(clone, ["review", "add", reviewId, "--lens", "tests"], "[]").code, 0);
 
   const ranked = forge(clone, ["review", "rank", reviewId]);
   assert.equal(ranked.code, 0, ranked.stderr);
@@ -176,6 +177,7 @@ test("run review → fix tasks for P1 findings, bounded by maxFixRounds", () => 
     finding({ file: "src/sum.js", line: 2, endLine: 2, category: "security", title: "eval on caller-controlled input", detail: "sum passes its arguments to eval, so sum('process.exit()', 1) executes arbitrary code." }),
   ]));
   forge(dir, ["review", "add", init.reviewId, "--lens", "standards"], "[]");
+  forge(dir, ["review", "add", init.reviewId, "--lens", "tests"], "[]");
   forge(dir, ["review", "add", init.reviewId, "--lens", "consistency"], JSON.stringify([
     finding({ file: "src/sum.js", line: 1, endLine: 1, severity: "low", category: "consistency", title: "Function style differs", detail: "Other modules use arrow functions assigned to const exports throughout src." }),
   ]));

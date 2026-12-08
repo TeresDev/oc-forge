@@ -10,7 +10,14 @@ import { formatValidation, validatePlan } from "../lib/plan.mjs";
 import * as R from "../lib/run.mjs";
 import * as V from "../lib/review.mjs";
 import { writeReport } from "../lib/report.mjs";
-import { sync, syncAbort, syncContinue, syncStatus } from "../lib/sync.mjs";
+import { sync, syncAbort, syncAccept, syncContinue, syncPropose, syncStatus } from "../lib/sync.mjs";
+import * as M from "../lib/memory.mjs";
+import { importTicket } from "../lib/ticket.mjs";
+import * as A from "../lib/address.mjs";
+import { describePr, detectCommands, shipCheck } from "../lib/ship.mjs";
+import { analyzeCi, initCi } from "../lib/ci.mjs";
+import { depsPlan, scanDeps } from "../lib/deps.mjs";
+import { releaseNotes } from "../lib/notes.mjs";
 import { ForgeError, getPath, readJson } from "../lib/util.mjs";
 
 const HELP = `forge — Forge for OpenCode runtime
@@ -51,11 +58,32 @@ REVIEWS
   forge review to-tasks <reviewId> [--max-priority P1]
   forge review show <reviewId> | list
 
+WORKFLOWS
+  forge run new --goal "…" [--mode idea|ticket|address|ci|deps] [--ticket <id>] [--pr <id>] [--no-branch]
+  forge plan critique <runId>                 record the plan critic's verdict (JSON on stdin)
+  forge ticket import <runId> [--file f]      work item → ticket.json/ticket.md (ACs to trace)
+  forge address start --pr <id|url> · checkout <runId> · threads <runId> · replies <runId> · record <runId> <threadId> <result>
+  forge project commands                      detected build/test/lint commands
+  forge ship check [--base main] [--skip lint,secrets]   build + test + lint + secret scan
+  forge pr describe [--base main]             PR title/description/work items from the branch
+  forge ci init <buildId> · ci analyze <buildId>          triage saved pipeline logs
+  forge deps scan · deps plan [--run id] [--min-severity high]
+  forge notes [--from tag] [--to HEAD]        release notes from history
+
+MEMORY (local Obsidian vault)
+  forge memory status                                 which vault, how many notes
+  forge memory search "<words>" [--folder F] [--limit N]
+  forge memory read "<path | title | [[link]]>" [--full]
+  forge memory context --run <runId> | --query "<text>" [--for plan|review]
+  forge memory note --title "<t>" [--tags a,b] [--body "..."]  (else body on stdin; writes Forge/<repo>/Notes/)
+
 BRANCH SYNC
   forge sync [--base main|master] [--remote origin]
       stash (incl. untracked) → checkout base → pull (fast-forward) → checkout feature
       → merge base → unstash. Stops safely on conflicts.
   forge sync --continue | --abort | --status
+  forge sync --propose                 write base/ours/theirs of each conflicted file for a resolver
+  forge sync --accept [file ...]       apply proposals from .forge/sync/proposals/ and git add them
 
 CONFIG
   forge config show | get <key> | path
@@ -77,18 +105,35 @@ function readStdin() {
 }
 
 async function main(argv) {
-  const { _: pos, flags } = parseArgs(argv, { booleans: ["json", "allow-dirty", "allow-missing", "no-fetch", "help", "dry-run", "continue", "abort", "status"] });
+  const { _: pos, flags } = parseArgs(argv, { booleans: ["json", "allow-dirty", "allow-missing", "no-fetch", "help", "dry-run", "continue", "abort", "status", "full", "propose", "accept", "no-branch"] });
   const [group, cmd, ...rest] = pos;
   if (!group || flags.help || group === "help") return out(HELP);
   const root = projectRoot(flags);
   const cfg = loadConfig(root);
   const json = Boolean(flags.json);
 
+  if (group === "sync") {
+    if (flags.propose) return out(syncPropose(root));
+    if (flags.accept) {
+      const r = syncAccept(root, pos.slice(1));
+      out(r);
+      return r.problems.length ? 1 : 0;
+    }
+    const r = flags.continue ? syncContinue(root) : flags.abort ? syncAbort(root) : flags.status ? syncStatus(root) : sync(root, { base: str(flags.base), remote: str(flags.remote) });
+    out(r);
+    return ["merge-conflict", "stash-conflict"].includes(r.status) ? 1 : 0;
+  }
+
   switch (`${group} ${cmd ?? ""}`.trim()) {
     // ------------------------------------------------------------ run
     case "run new": {
       const goal = flags.goal ?? rest.join(" ");
-      const r = R.newRun(root, goal);
+      const r = R.newRun(root, goal, {
+        mode: str(flags.mode),
+        noBranch: Boolean(flags["no-branch"]),
+        ticketId: flags.ticket ? Number(flags.ticket) : undefined,
+        prId: flags.pr ? Number(flags.pr) : undefined,
+      });
       const rel = (p) => path.relative(root, p).split(path.sep).join("/");
       return out({ runId: r.runId, runDir: rel(r.runDir), planPath: rel(r.planPath), next: "Have forge-planner write the plan to planPath, then `forge plan accept`." });
     }
@@ -118,7 +163,18 @@ async function main(argv) {
     case "run finish": {
       const id = R.resolveRunId(root, rest[0]);
       const state = R.finishRun(root, id);
-      return out({ runId: id, status: state.status, report: writeReport(root, id) });
+      const report = writeReport(root, id);
+      const memory = withVault(cfg, (vault) => {
+        const reviews = (state.reviews ?? []).map((r) => {
+          try {
+            return V.loadMeta(root, r);
+          } catch {
+            return { reviewId: r, status: "missing" };
+          }
+        });
+        return M.recordRun(vault, cfg, { repo: M.repoName(root), state, plan: R.loadPlan(root, id), reviews });
+      });
+      return out({ runId: id, status: state.status, report, memory });
     }
     case "run report": {
       const id = R.resolveRunId(root, rest[0], { anyStatus: true });
@@ -135,8 +191,9 @@ async function main(argv) {
     // ------------------------------------------------------------ plan
     case "plan validate": {
       const target = rest[0] ?? R.resolveRunId(root);
-      const file = fs.existsSync(path.resolve(root, target)) && target.endsWith(".json") ? path.resolve(root, target) : R.planPath(root, target);
-      const result = validatePlan(readJson(file), cfg);
+      const isFile = target.endsWith(".json") && fs.existsSync(path.resolve(root, target));
+      // A run id validates with the run's context (work-item criteria, PR threads); a file on its own.
+      const result = isFile ? validatePlan(readJson(path.resolve(root, target)), cfg) : R.validateRunPlan(root, target, cfg);
       if (json) out({ valid: result.errors.length === 0, errors: result.errors, warnings: result.warnings });
       else out(formatValidation(result));
       return result.errors.length ? 1 : 0;
@@ -150,6 +207,18 @@ async function main(argv) {
       const [id, file] = need(rest, 2, "forge plan amend <runId> <tasks.json> [--dry-run]");
       const r = R.amendPlan(root, id, readJson(path.resolve(root, file)), cfg, { dryRun: Boolean(flags["dry-run"]) });
       return out({ runId: id, ...r, ...(flags["dry-run"] ? {} : { next: R.nextAction(root, id, cfg) }) });
+    }
+    case "plan critique": {
+      const [id] = need(rest, 1, "forge plan critique <runId> (JSON {verdict, issues} on stdin or --file)");
+      const text = flags.file ? fs.readFileSync(path.resolve(root, String(flags.file)), "utf8") : readStdin();
+      const parsed = (() => {
+        try {
+          return JSON.parse(text);
+        } catch {
+          throw new ForgeError("Critique must be JSON: {\"verdict\": \"approve\"|\"revise\", \"issues\": [...]}");
+        }
+      })();
+      return out(R.recordCritique(root, id, parsed));
     }
     case "plan show": {
       const id = R.resolveRunId(root, rest[0]);
@@ -252,7 +321,11 @@ async function main(argv) {
       const [id] = need(rest, 1, "forge review rank <reviewId>");
       const existingFile = flags.existing ? path.resolve(root, String(flags.existing)) : path.join(root, ".forge", "reviews", id, "existing-threads.json");
       const existingText = fs.existsSync(existingFile) ? fs.readFileSync(existingFile, "utf8") : "";
-      return out(V.rankReview(root, id, cfg, { existingText, allowMissing: Boolean(flags["allow-missing"]) }));
+      const ranked = V.rankReview(root, id, cfg, { existingText, allowMissing: Boolean(flags["allow-missing"]) });
+      ranked.memory = withVault(cfg, (vault) =>
+        M.recordReviewPatterns(vault, cfg, { repo: M.repoName(root), reviewId: id, ranked: readJson(path.join(root, ranked.files.ranked)) }),
+      );
+      return out(ranked);
     }
     case "review record": {
       const [id, fp, result] = need(rest, 3, "forge review record <reviewId> <fingerprint|summary> <threadId|failed:reason>");
@@ -272,11 +345,118 @@ async function main(argv) {
     case "review list":
       return out(V.listReviews(root).map(({ reviewId, mode, status, verdict, counts }) => ({ reviewId, mode, status, verdict, counts })));
 
-    // ------------------------------------------------------------ branch sync
-    case "sync": {
-      const r = flags.continue ? syncContinue(root) : flags.abort ? syncAbort(root) : flags.status ? syncStatus(root) : sync(root, { base: str(flags.base), remote: str(flags.remote) });
+    // ------------------------------------------------------------ work items
+    case "ticket import": {
+      const [id] = need(rest, 1, "forge ticket import <runId> [--file workitem.json]");
+      const r = importTicket(root, id, flags.file ? path.resolve(root, String(flags.file)) : undefined);
+      return out({ runId: id, ticketId: r.ticket.id, title: r.ticket.title, criteria: r.ticket.criteria, ticketPath: r.ticketPath });
+    }
+
+    // ------------------------------------------------------------ address PR comments
+    case "address start": {
+      const pr = str(flags.pr) ?? rest[0];
+      if (!pr) throw new ForgeError("Usage: forge address start --pr <id|url>");
+      const r = A.startAddress(root, pr);
+      const rel = (p) => path.relative(root, p).split(path.sep).join("/");
+      return out({ runId: r.runId, prId: r.prId, runDir: rel(r.runDir), planPath: rel(r.planPath), next: `Save the get-PR output to ${rel(r.runDir)}/pr.json and the list-threads output to ${rel(r.runDir)}/threads-raw.json, then \`forge address checkout ${r.runId}\`.` });
+    }
+    case "address checkout": {
+      const [id] = need(rest, 1, "forge address checkout <runId>");
+      return out(A.checkoutPrBranch(root, id));
+    }
+    case "address threads": {
+      const [id] = need(rest, 1, "forge address threads <runId>");
+      return out(A.importThreads(root, id));
+    }
+    case "address replies": {
+      const [id] = need(rest, 1, "forge address replies <runId>");
+      return out(A.replyPayloads(root, id));
+    }
+    case "address record": {
+      const [id, threadId, result] = need(rest, 3, "forge address record <runId> <threadId> <ok|failed:reason>");
+      return out(A.recordReply(root, id, threadId, result));
+    }
+
+    // ------------------------------------------------------------ ship / PR
+    case "project commands":
+      return out(detectCommands(root, cfg));
+    case "ship check": {
+      const r = await shipCheck(root, cfg, { base: str(flags.base), skip: str(flags.skip) ? String(flags.skip).split(",") : [] });
       out(r);
-      return ["merge-conflict", "stash-conflict"].includes(r.status) ? 1 : 0;
+      return r.status === "pass" ? 0 : 1;
+    }
+    case "pr describe":
+      return out(describePr(root, { base: str(flags.base) }));
+
+    // ------------------------------------------------------------ CI triage
+    case "ci init": {
+      const [b] = need(rest, 1, "forge ci init <buildId>");
+      return out(initCi(root, b));
+    }
+    case "ci analyze": {
+      const [b] = need(rest, 1, "forge ci analyze <buildId>");
+      return out(analyzeCi(root, b));
+    }
+
+    // ------------------------------------------------------------ dependencies
+    case "deps scan":
+      return out(scanDeps(root));
+    case "deps plan": {
+      const scan = readJson(path.join(root, ".forge", "deps", "scan.json"));
+      let id = str(flags.run);
+      if (!id) id = R.newRun(root, "Patch vulnerable dependencies", { mode: "deps" }).runId;
+      const r = depsPlan(root, id, cfg, { vulnerabilities: scan.vulns }, { minSeverity: str(flags["min-severity"]) ?? "low" });
+      return out({ runId: id, ...r, next: `Validate with \`forge plan validate ${id}\`, then continue the Forge pipeline at accept.` });
+    }
+
+    // ------------------------------------------------------------ release notes
+    case "notes": {
+      const r = releaseNotes(root, { from: str(flags.from), to: str(flags.to) ?? "HEAD" });
+      if (json) return out(r);
+      return out(`${r.markdown}\n\n(written to ${r.path})`);
+    }
+
+    // ------------------------------------------------------------ memory (Obsidian vault)
+    case "memory status": {
+      const v = M.resolveVault(cfg);
+      if (!v) return out({ enabled: cfg.memory.enabled, vault: null, hint: "Set memory.vault in forge.json or $FORGE_VAULT." });
+      const docs = M.loadIndex(v.path, cfg);
+      return out({ enabled: cfg.memory.enabled, vault: v.path, source: v.source, notes: Object.keys(docs).length, forgeFolder: path.relative(v.path, M.forgeFolder(v.path, cfg)), sessionFolders: M.detectSessionFolders(v.path, cfg), write: cfg.memory.write });
+    }
+    case "memory search": {
+      const q = rest.join(" ") || str(flags.query);
+      if (!q) throw new ForgeError('Usage: forge memory search "<words>" [--folder F] [--limit N]');
+      const vault = M.requireVault(cfg);
+      const hits = M.searchVault(vault, cfg, q, { limit: Number(flags.limit) || undefined, folders: flags.folder ? [String(flags.folder)] : [] });
+      if (json) return out(hits);
+      return out(hits.length ? hits.map((h, i) => `${i + 1}. ${h.title}  (${h.path}, score ${h.score})\n   ${h.snippet}`).join("\n") : "No matching notes.");
+    }
+    case "memory read": {
+      const ref = rest.join(" ");
+      if (!ref) throw new ForgeError('Usage: forge memory read "<path, title or [[link]]>" [--full]');
+      const n = M.readNote(M.requireVault(cfg), cfg, ref, { full: Boolean(flags.full) });
+      return out(json ? n : `# ${n.path}\n\n${n.content}`);
+    }
+    case "memory context": {
+      const vault = M.requireVault(cfg);
+      const kind = str(flags.for) ?? "plan";
+      let query = str(flags.query);
+      let file = null;
+      if (flags.run) {
+        const state = R.loadState(root, String(flags.run));
+        query ??= state.goal;
+        file = path.join(root, ".forge", "runs", state.runId, "memory.md");
+      }
+      if (!query) throw new ForgeError("Give --run <runId> or --query \"<text>\".");
+      const text = M.buildContext(vault, cfg, { repo: M.repoName(root), query, kind });
+      if (file) fs.writeFileSync(file, text);
+      return out(text);
+    }
+    case "memory note": {
+      if (!cfg.memory.write) throw new ForgeError("memory.write is false.");
+      const body = str(flags.body) ?? readStdin();
+      const tags = str(flags.tags) ? String(flags.tags).split(",").map((t) => t.trim()).filter(Boolean) : [];
+      return out(M.writeAgentNote(M.requireVault(cfg), cfg, { repo: M.repoName(root), title: str(flags.title), body, tags }));
     }
 
     // ------------------------------------------------------------ config & install
@@ -298,6 +478,18 @@ async function main(argv) {
     }
     default:
       throw new ForgeError(`Unknown command "${pos.join(" ")}". Run \`forge help\`.`);
+  }
+}
+
+/** Run a memory write if a vault is configured; never fails the surrounding command. */
+function withVault(cfg, fn) {
+  if (!cfg.memory?.enabled || !cfg.memory?.write) return { skipped: "memory disabled" };
+  try {
+    const v = M.resolveVault(cfg);
+    if (!v) return { skipped: "no Obsidian vault configured" };
+    return fn(v.path);
+  } catch (e) {
+    return { error: e.message };
   }
 }
 

@@ -88,7 +88,11 @@ export const DEFAULTS = Object.freeze({
     minConfidence: "low",
     maxInlineComments: 30,
     postSummary: true,
-    lenses: ["standards", "consistency", "risk"],
+    lenses: ["standards", "consistency", "risk", "tests"],
+    // Extra lenses that run only when the change touches matching files.
+    conditionalLenses: {
+      migrations: ["**/Migrations/**", "**/migrations/**", "**/*.sql", "**/*Migration*.cs", "**/alembic/versions/**", "**/db/migrate/**"],
+    },
     standardsFiles: [
       "CODING_STANDARDS.md",
       "CODING-STANDARDS.md",
@@ -110,6 +114,25 @@ export const DEFAULTS = Object.freeze({
       "pyproject.toml",
       "ruff.toml",
     ],
+  },
+  memory: {
+    // Team memory lives in your local Obsidian vault (Confluence notes, OpenCode sessions, …).
+    enabled: true,
+    // Vault folder. null = auto: $FORGE_VAULT, then Obsidian's vault registry (the open / most recent vault).
+    vault: null,
+    // Pick a vault from Obsidian's registry by folder name when you have several.
+    vaultName: null,
+    // The ONLY folder Forge writes to (run notes, lessons, review patterns, agent notes).
+    forgeFolder: "Forge",
+    // Restrict "company knowledge" search to these folders ([] = whole vault), e.g. ["Confluence"].
+    knowledgeFolders: [],
+    // Folders holding OpenCode session notes. [] = auto-detect top-level folders named like "OpenCode"/"Sessions".
+    sessionFolders: [],
+    exclude: ["**/attachments/**", "**/_resources/**"],
+    maxResults: 8,
+    maxNoteChars: 6000,
+    // Record runs, lessons and recurring review findings into the vault.
+    write: true,
   },
   delivery: {
     // After a build, Forge posts review comments to an existing PR for the branch if one exists.
@@ -137,6 +160,8 @@ export function loadConfig(root, { home = FORGE_HOME } = {}) {
       sources.push(file);
     }
   }
+  // FORGE_MEMORY=off disables the vault entirely (used by the test suite; handy for one-off runs).
+  if (/^(off|0|false|no)$/i.test(process.env.FORGE_MEMORY ?? "")) cfg.memory = { ...cfg.memory, enabled: false };
   Object.defineProperty(cfg, "__sources", { value: sources, enumerable: false });
   return cfg;
 }

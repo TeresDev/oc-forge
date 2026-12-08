@@ -189,3 +189,27 @@ test("--base picks a non-default base branch", () => {
   assert.ok(fs.existsSync(path.join(me, "dev.txt")));
   assert.ok(git(me, "branch", "--list", "develop").includes("develop"), "local develop created tracking origin");
 });
+
+test("conflict proposals: --propose writes base/ours/theirs; --accept applies marker-free proposals and stages them", () => {
+  const { me, pushToBase } = fixture();
+  writeFiles(me, { "app.txt": "line1\nFEATURE\nline3\n" });
+  git(me, "commit", "-qam", "feature");
+  pushToBase({ "app.txt": "line1\nMAIN\nline3\n" });
+  assert.equal(forge(me, ["sync"]).json.status, "merge-conflict");
+  const p = forge(me, ["sync", "--propose"]).json;
+  assert.equal(p.conflicts[0].file, "app.txt");
+  assert.equal(read(me, p.conflicts[0].ours), "line1\nFEATURE\nline3\n");
+  assert.equal(read(me, p.conflicts[0].theirs), "line1\nMAIN\nline3\n");
+  assert.equal(read(me, p.conflicts[0].base), "line1\nline2\nline3\n");
+  // A proposal that still has markers is refused.
+  writeFiles(me, { [p.conflicts[0].proposal]: "<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs\n" });
+  const bad = forge(me, ["sync", "--accept", "app.txt"]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.json.problems[0], /still contains conflict markers/);
+  writeFiles(me, { [p.conflicts[0].proposal]: "line1\nFEATURE and MAIN\nline3\n" });
+  const ok = forge(me, ["sync", "--accept"]);
+  assert.equal(ok.code, 0, ok.stdout);
+  assert.deepEqual(ok.json.remaining, []);
+  assert.equal(forge(me, ["sync", "--continue"]).json.status, "synced");
+  assert.equal(read(me, "app.txt"), "line1\nFEATURE and MAIN\nline3\n");
+});

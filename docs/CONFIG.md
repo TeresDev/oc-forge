@@ -52,8 +52,29 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 | `minConfidence` | `"low"` | Drop findings below this confidence |
 | `maxInlineComments` | 30 | Inline comments per review; the rest go into the summary |
 | `postSummary` | true | Post the PR-level summary thread |
-| `lenses` | standards, consistency, risk | Reviewer subagents to run |
+| `lenses` | standards, consistency, risk, tests | Reviewer subagents to run |
+| `conditionalLenses` | `migrations` on `**/Migrations/**`, `**/*.sql`, … | Extra lenses that run only when the change touches matching files |
 | `standardsFiles` | CODING_STANDARDS.md, CONTRIBUTING.md, AGENTS.md, .editorconfig, linter configs… | Files the standards lens treats as the team's standards |
+
+## `memory` (Obsidian vault)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | true | Use the vault at all. `FORGE_MEMORY=off` also disables it. |
+| `vault` | null | Vault folder. null = `$FORGE_VAULT`, then Obsidian's vault registry (the open vault, else the most recent). |
+| `vaultName` | null | Pick a vault from the registry by folder name |
+| `forgeFolder` | `"Forge"` | The only folder Forge writes to (`Forge/<repo>/…`) |
+| `knowledgeFolders` | `[]` | Limit "company knowledge" search to these folders, e.g. `["Confluence"]` (`[]` = whole vault) |
+| `sessionFolders` | `[]` | Folders of OpenCode session notes (`[]` = auto-detect folders named like "OpenCode"/"Sessions") |
+| `exclude` | attachments, `_resources` | Globs never indexed (dot-folders such as `.obsidian` are always skipped) |
+| `maxResults` / `maxNoteChars` | 8 / 6000 | Search hits per query / characters shown when reading a note |
+| `write` | true | Record runs, lessons and review patterns in the vault |
+
+## `project`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `commands` | detected | `{ "build": "…", "test": "…", "lint": "…" }` overrides what `forge project commands` detects (dotnet, npm/pnpm/yarn, pytest, go). Used by `/forge-pr` and `/forge-deps`. |
 
 ## `delivery`
 

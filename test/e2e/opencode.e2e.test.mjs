@@ -19,7 +19,7 @@ const available = spawnSync(BIN, ["--version"], { encoding: "utf8" }).status ===
 
 function isolatedEnv() {
   const base = tmpDir("forge-oc-home-");
-  const env = { ...process.env, FORGE_OPENCODE_BIN: BIN, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
+  const env = { ...process.env, FORGE_MEMORY: "off", FORGE_OPENCODE_BIN: BIN, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1" };
   for (const k of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
     env[k] = path.join(base, k.toLowerCase());
     fs.mkdirSync(env[k], { recursive: true });
@@ -180,7 +180,7 @@ const GREET_PLAN = {
   ],
 };
 
-test("full Forge pipeline runs through OpenCode: plan → build → verify → commit → integrate → 3 parallel reviewers → rank", { skip: !available && "opencode binary not found", timeout: 600_000 }, async () => {
+test("full Forge pipeline runs through OpenCode: plan → build → verify → commit → integrate → parallel reviewers → rank", { skip: !available && "opencode binary not found", timeout: 600_000 }, async () => {
   let dir;
   const gw = await startMockGateway((req) => {
     const R = req.toolResults;
@@ -202,16 +202,18 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
           () => bash(`${F} review prepare ${find(R, /"reviewId": "([^"]+)"/)}`),
           () => {
             const lenses = lastJson(R).lenses;
-            return { toolCalls: ["standards", "consistency", "risk"].map((l) => task(lenses[l].agent, lenses[l].prompt)) };
+            return { toolCalls: Object.keys(lenses).map((l) => task(lenses[l].agent, lenses[l].prompt)) };
           },
-          null, // (the three parallel task results arrive together)
-          null,
           () => bash(`${F} review rank ${find(R, /"reviewId": "([^"]+)"/)}`),
           () => bash(`${F} review to-tasks ${find(R, /"reviewId": "([^"]+)"/)}`),
           () => bash(`${F} run finish ${runId}`),
         ];
-        // The 3 parallel review tasks return together, so steps 12-13 are never asked for.
-        const step = steps[n === 12 ? 14 : n];
+        // The parallel review tasks (one per lens) return together: one step, several results.
+        const lensCount = (() => {
+          const prep = R.find((r) => r.includes('"lenses"'));
+          return prep ? Object.keys(JSON.parse(prep.slice(prep.indexOf("{"))).lenses).length : 1;
+        })();
+        const step = steps[n <= 11 ? n : n - (lensCount - 1)];
         if (!step) return { text: `FORGE FINISHED after ${n} tool results` };
         const r = step();
         return r.name ? { toolCall: r } : r;
@@ -246,11 +248,13 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
       }
       case "Forge standards reviewer":
       case "Forge consistency reviewer":
+      case "Forge test-coverage reviewer":
       case "Forge risk reviewer": {
         const reviewId = find([req.prompt], /Review id: (\S+)/);
         const lens = find([req.prompt], /--lens (\w+)/);
         const findings = {
           standards: [],
+          tests: [],
           consistency: [{ file: "src/greet.js", line: 1, endLine: 1, severity: "low", confidence: "high", category: "consistency", title: "Arrow export differs from module style", detail: "Other modules in src export named functions declared with the function keyword, not arrows." }],
           risk: [{ file: "src/greet.js", line: 1, endLine: 1, severity: "high", confidence: "high", category: "error-handling", title: "greet accepts undefined and prints Hello, undefined!", detail: "Calling greet() without a name returns 'Hello, undefined!' to the user instead of rejecting the input." }],
         }[lens];
@@ -277,7 +281,7 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
 
     // Every agent spoke, each on the right model.
     const agents = new Set(gw.log.map((l) => l.agent));
-    for (const a of ["Forge", "Forge planner", "Forge builder", "Forge verifier", "Forge integrator", "Forge standards reviewer", "Forge consistency reviewer", "Forge risk reviewer"]) {
+    for (const a of ["Forge", "Forge planner", "Forge builder", "Forge verifier", "Forge integrator", "Forge standards reviewer", "Forge consistency reviewer", "Forge risk reviewer", "Forge test-coverage reviewer"]) {
       assert.ok(agents.has(a), `${a} ran`);
     }
     for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) {
@@ -368,18 +372,19 @@ test("/forge-review posts ranked findings to the Azure DevOps PR through the MCP
         if (n === 3) return { toolCall: bash(`${F} review prepare ${reviewId}`) };
         if (n === 4) {
           const lenses = lastJson(R).lenses;
-          return { toolCalls: ["standards", "consistency", "risk"].map((l) => task(lenses[l].agent, lenses[l].prompt)) };
+          return { toolCalls: Object.keys(lenses).map((l) => task(lenses[l].agent, lenses[l].prompt)) };
         }
-        if (n === 7) return { toolCall: { name: ado("repo_pull_request_thread"), args: { action: "list", repositoryId: "repo-guid", pullRequestId: 42, project: "Shop" } } };
-        if (n === 8) return { toolCall: addFile(`${reviewDir}/existing-threads.json`, R[7]) };
-        if (n === 9) return { toolCall: bash(`${F} review rank ${reviewId}`) };
-        if (n === 10) {
+        const L = n > 4 ? Object.keys(JSON.parse(R[3].slice(R[3].indexOf("{"))).lenses).length : 0;
+        if (n === 4 + L) return { toolCall: { name: ado("repo_pull_request_thread"), args: { action: "list", repositoryId: "repo-guid", pullRequestId: 42, project: "Shop" } } };
+        if (n === 5 + L) return { toolCall: addFile(`${reviewDir}/existing-threads.json`, R[4 + L]) };
+        if (n === 6 + L) return { toolCall: bash(`${F} review rank ${reviewId}`) };
+        if (n === 7 + L) {
           const post = lastJson(R).post;
           return { toolCalls: [...post.inline, post.summary].map((c) => ({ name: ado("repo_pull_request_thread_write"), args: c.args })) };
         }
-        if (n > 10 && !R.at(-1).includes('"ok"')) {
+        if (n > 7 + L && !R.at(-1).includes('"ok"')) {
           const post = JSON.parse(fs.readFileSync(path.join(dir, reviewDir, "comments.json"), "utf8"));
-          const created = R.slice(11).map((r) => JSON.parse(r.slice(r.indexOf("{"))).id);
+          const created = R.slice(8 + L).map((r) => JSON.parse(r.slice(r.indexOf("{"))).id);
           const fps = [...post.map((c) => c.fingerprint), "summary"];
           return { toolCall: bash(fps.map((fp, i) => `${F} review record ${reviewId} ${fp} ${created[i]}`).join(" && ")) };
         }
@@ -387,6 +392,7 @@ test("/forge-review posts ranked findings to the Azure DevOps PR through the MCP
       }
       case "Forge standards reviewer":
       case "Forge consistency reviewer":
+      case "Forge test-coverage reviewer":
       case "Forge risk reviewer": {
         const id = req.prompt.match(/Review id: (\S+)/)[1];
         const lens = req.prompt.match(/--lens (\w+)/)[1];
@@ -395,6 +401,7 @@ test("/forge-review posts ranked findings to the Azure DevOps PR through the MCP
           risk: [f({ severity: "critical", category: "security", title: "SQL injection through the id query parameter" })],
           standards: [f({ severity: "medium", category: "security", title: "SQL built by string concatenation with id" }), f({ line: 3, endLine: 3, severity: "low", category: "standards", title: "Response not typed", detail: "The standards ask for typed DTO responses rather than raw database rows being returned." })],
           consistency: [f({ line: 1, endLine: 1, severity: "medium", category: "consistency", title: "Handler bypasses the repository layer", detail: "Every other handler goes through src/repositories, this one queries db directly from the route." })],
+          tests: [],
         }[lens];
         if (n === 0) return { toolCall: bash(`${F} review add ${id} --lens ${lens} <<'FORGE_JSON'\n${JSON.stringify(findings)}\nFORGE_JSON`) };
         return { text: `SUBMITTED ${findings.length}` };
@@ -502,6 +509,161 @@ test("/forge-sync: the default agent loads the forge-sync skill and syncs the fe
     assert.ok(fs.existsSync(path.join(dir, ".opencode/forge/bin/forge.mjs")), "tooling untouched by the stash");
     assert.equal(g(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(), "feature/sync");
     assert.equal(g(dir, "stash", "list").trim(), "");
+  } finally {
+    await gw.close();
+  }
+});
+
+// ------------------------------------------------------------------------------------------------
+// /forge-address-review: PR threads → plan (fix task + reply) → critic → build on the PR branch →
+// push → replies posted on each thread.
+
+test("/forge-address-review fixes a review comment on the PR branch, pushes, and replies on every thread", { skip: !available && "opencode binary not found", timeout: 600_000 }, async () => {
+  const g = (cwd, ...a) => {
+    const r = spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+    return r.stdout;
+  };
+  const seed = makeRepo({ "src/sum.js": "export function sum(a, b) {\n  return a + b;\n}\n" });
+  const origin = path.join(tmpDir(), "origin.git");
+  g(seed, "init", "-q", "--bare", "-b", "main", origin);
+  g(seed, "remote", "add", "origin", origin);
+  g(seed, "push", "-q", "origin", "main");
+  g(seed, "push", "-q", "origin", "main:feature/sum");
+  const dir = path.join(tmpDir(), "me");
+  g(tmpDir(), "clone", "-q", origin, dir);
+
+  const adoLog = path.join(tmpDir(), "ado.jsonl");
+  const pr = { pullRequestId: 77, title: "Sum", sourceRefName: "refs/heads/feature/sum", targetRefName: "refs/heads/main", repository: { id: "repo-guid", name: "r", project: { name: "P", id: "proj-guid" } } };
+  const threads = [
+    { id: 1, status: "active", threadContext: { filePath: "/src/sum.js", rightFileStart: { line: 2 }, rightFileEnd: { line: 2 } }, comments: [{ id: 1, author: { displayName: "Ana" }, content: "Please reject non-numbers with a TypeError.", commentType: "text" }] },
+    { id: 2, status: "active", comments: [{ id: 1, author: { displayName: "Ben" }, content: "Should we use reduce?", commentType: "text" }] },
+  ];
+  const PLAN = {
+    version: 1,
+    goal: "Address PR 77 review comments",
+    context: { commands: {} },
+    acceptance: [{ id: "RUN-1", description: "src/sum.js still exists after the fixes", check: { type: "file_exists", path: "src/sum.js" } }],
+    tasks: [
+      {
+        id: "T1",
+        title: "Reject non-number arguments",
+        objective: "Make sum throw a TypeError when a or b is not a number.",
+        files: { create: [], modify: ["src/sum.js"], read: [] },
+        instructions: ["At the top of sum, throw new TypeError('sum expects numbers') unless both arguments are numbers."],
+        acceptance: [{ id: "T1-AC1", description: "sum.js throws a TypeError for non-number input", check: { type: "file_contains", path: "src/sum.js", pattern: "throw new TypeError" } }],
+        source: { type: "thread", threadId: 1 },
+      },
+    ],
+    replies: [{ threadId: 2, answer: "Kept `a + b`: reduce adds nothing for exactly two arguments.", status: "Closed" }],
+  };
+
+  let runId;
+  let runDir;
+  const gw = await startMockGateway((req) => {
+    const R = req.toolResults;
+    const n = R.length;
+    const ado = (tool) => req.tools.find((t) => t.endsWith(tool));
+    const addFile = (rel, text) => ({ name: "apply_patch", args: { patchText: `*** Begin Patch\n*** Add File: ${rel}\n${text.split("\n").map((l) => `+${l}`).join("\n")}\n*** End Patch` } });
+    const one = (c) => ({ toolCall: c });
+    switch (req.agent) {
+      case "Forge address-review": {
+        if (n >= 1) ({ runId, runDir } = JSON.parse(R[0].slice(R[0].indexOf("{"))));
+        const steps = [
+          () => bash(`${F} address start --pr 77`),
+          () => ({ name: ado("repo_pull_request"), args: { action: "get", repositoryId: "r", pullRequestId: 77, project: "P" } }),
+          () => addFile(`${runDir}/pr.json`, R[1]),
+          () => ({ name: ado("repo_pull_request_thread"), args: { action: "list", repositoryId: "repo-guid", pullRequestId: 77, project: "P" } }),
+          () => addFile(`${runDir}/threads-raw.json`, R[3]),
+          () => bash(`${F} address checkout ${runId}`),
+          () => bash(`${F} address threads ${runId}`),
+          () => task("forge-planner", `Plan Forge run \`${runId}\`. This is an address-review run for PR 77. Every open thread in \`${runDir}/threads.md\` must get a fix task or a reply.`),
+          () => bash(`${F} plan validate ${runId}`),
+          () => task("forge-plan-critic", `Critique the plan of Forge run ${runId}`),
+          () => bash(`${F} plan accept ${runId}`),
+          () => bash(`${F} task start ${runId} T1 --json`),
+          () => task("forge-builder", `Execute the Forge task brief at ${JSON.parse(R[11].slice(R[11].indexOf("{"))).briefPath}`),
+          () => task("forge-verifier", `Verify Forge task T1 of run ${runId}`),
+          () => bash(`${F} task commit ${runId} T1`),
+          () => task("forge-integrator", `Integrate Forge run ${runId} (address mode): run the run-level checks and push the PR branch`),
+          () => bash(`${F} address replies ${runId}`),
+          () => ({ toolCalls: JSON.parse(R[16].slice(R[16].indexOf("{"))).replies.map((r) => ({ name: ado("repo_pull_request_thread_write"), args: r.args })) }),
+        ];
+        if (n < steps.length) {
+          const r = steps[n]();
+          return r.name ? one(r) : r;
+        }
+        if (n === steps.length + 1) return one(bash(`${F} address record ${runId} 1 ok && ${F} address record ${runId} 2 ok && ${F} run finish ${runId}`));
+        return { text: "ADDRESSED" };
+      }
+      case "Forge planner": {
+        const id = req.prompt.match(/Plan Forge run `([^`]+)`/)[1];
+        if (n === 0) return one({ name: "write", args: { filePath: path.join(dir, ".forge/runs", id, "plan.json"), content: JSON.stringify(PLAN, null, 2) } });
+        if (n === 1) return one(bash(`${F} plan validate ${id}`));
+        return { text: "PLANNED" };
+      }
+      case "Forge plan critic": {
+        const id = req.prompt.match(/run (\S+)$/)[1];
+        if (n === 0) return one(bash(`${F} plan critique ${id} <<'FORGE_JSON'\n{"verdict":"approve","issues":[{"taskId":"T1","severity":"minor","problem":"The check only greps for the throw statement, not the behaviour.","suggestion":"Add a node -e check calling sum('x', 1)."}]}\nFORGE_JSON`));
+        return { text: "CRITIQUE: approve — 0 blocking, 1 minor" };
+      }
+      case "Forge builder": {
+        const id = req.prompt.match(/runs\/([^/]+)\//)[1];
+        if (n === 0) return one({ name: "apply_patch", args: { patchText: "*** Begin Patch\n*** Update File: src/sum.js\n@@ export function sum(a, b) {\n+  if (typeof a !== 'number' || typeof b !== 'number') throw new TypeError('sum expects numbers');\n   return a + b;\n*** End Patch" } });
+        if (n === 1) return one(bash(`${F} task check ${id} T1`));
+        return { text: "DONE: TypeError guard added" };
+      }
+      case "Forge verifier": {
+        const [, t, id] = req.prompt.match(/Verify Forge task (\S+) of run (\S+)/);
+        if (n === 0) return one(bash(`${F} task verify ${id} ${t}`));
+        if (n === 1) return one(bash(`${F} task verdict ${id} ${t}`));
+        return { text: "VERDICT: verified" };
+      }
+      case "Forge integrator": {
+        const id = req.prompt.match(/Integrate Forge run (\S+)/)[1];
+        if (n === 0) return one(bash(`${F} run verify ${id}`));
+        if (n === 1) return one(bash("git push origin feature/sum"));
+        return { text: "checks PASS; pushed feature/sum" };
+      }
+      default:
+        return { text: "Forge address e2e" };
+    }
+  });
+  try {
+    const env = isolatedEnv();
+    // Keep the clone clean: Forge's opencode.json lives in .opencode/ (tooling, ignored by Forge).
+    fs.mkdirSync(path.join(dir, ".opencode"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, ".opencode", "opencode.json"),
+      JSON.stringify({
+        $schema: "https://opencode.ai/config.json",
+        provider: { gateway: { npm: "@ai-sdk/openai-compatible", name: "gw", options: { baseURL: `http://127.0.0.1:${gw.port}/v1`, apiKey: "t" }, models: { "gpt-6-luna": { name: "Luna", tool_call: true }, "planner-x": { name: "P", tool_call: true } } } },
+        model: "gateway/planner-x",
+        small_model: "gateway/planner-x",
+        mcp: { "azure-devops": { type: "local", command: [process.execPath, path.join(REPO, "test/e2e/mock-ado-mcp.mjs")], environment: { MOCK_ADO_LOG: adoLog, MOCK_ADO_PR: JSON.stringify(pr), MOCK_ADO_THREADS: JSON.stringify(threads) }, enabled: true } },
+      }),
+    );
+    const inst = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "install", "--planner", "gateway/planner-x"], { cwd: dir, env: { ...env, PWD: dir }, encoding: "utf8" });
+    assert.equal(inst.status, 0, inst.stderr);
+    const run = await runOpencode(dir, env, ["run", "--command", "forge-address-review", "--format", "json", "77"]);
+    if (process.env.FORGE_E2E_DUMP) fs.writeFileSync(process.env.FORGE_E2E_DUMP, JSON.stringify(gw.log, null, 1));
+
+    const main = gw.log.filter((l) => l.agent === "Forge address-review");
+    assert.match(JSON.stringify(main.at(-1)?.reply), /ADDRESSED/, `finished; stderr: ${run.err.slice(-1500)}`);
+    const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => /rule which prevents you/.test(r)).map((r) => `${l.agent}: ${r.slice(0, 160)}`));
+    assert.deepEqual([...new Set(refusals)], []);
+    for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) assert.equal(l.model, l.agent === "Forge planner" ? "planner-x" : "gpt-6-luna", l.agent);
+
+    // The fix is committed on the PR branch and pushed to origin.
+    assert.match(g(origin, "show", "feature/sum:src/sum.js"), /throw new TypeError/);
+    assert.match(g(origin, "log", "-1", "--format=%s", "feature/sum"), /^forge\(T1\): Reject non-number arguments/);
+    // Every thread got its reply, with the right status.
+    const calls = fs.readFileSync(adoLog, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((c) => c.args.action === "reply");
+    assert.deepEqual(calls.map((c) => [c.args.threadId, c.args.status]), [[1, "Fixed"], [2, "Closed"]]);
+    assert.match(calls[0].args.content, /Addressed in `[0-9a-f]{8}`: Make sum throw a TypeError/);
+    const state = JSON.parse(fs.readFileSync(path.join(dir, runDir, "state.json"), "utf8"));
+    assert.equal(state.status, "complete");
+    assert.ok(fs.existsSync(path.join(dir, runDir, "critiques", "critique-01.json")), "critic verdict recorded");
   } finally {
     await gw.close();
   }

@@ -130,6 +130,9 @@ function commandCheck(ch, ctx) {
       if (ch.expectOutput !== undefined && !new RegExp(ch.expectOutput, "m").test(out)) {
         return resolve({ status: "fail", detail: `\`${ch.run}\` output does not match /${ch.expectOutput}/`, output: tail(out) });
       }
+      if (ch.rejectOutput !== undefined && new RegExp(ch.rejectOutput, "m").test(out)) {
+        return resolve({ status: "fail", detail: `\`${ch.run}\` output matches /${ch.rejectOutput}/, which must not appear`, output: tail(out) });
+      }
       resolve({ status: "pass", detail: `\`${ch.run}\` exited ${code}`, output: tail(out, 1500) });
     });
   });

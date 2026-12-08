@@ -10,11 +10,13 @@ import { PRIORITIES, priorityIndex } from "./config.mjs";
 import { lineInDiff, parseUnifiedDiff, toRanges } from "./diff.mjs";
 import { assertSafeId, forgeInvocation, listDirs, reviewDir, reviewsDir } from "./paths.mjs";
 import { normPath, validatePlan } from "./plan.mjs";
+import { buildContext, repoName, resolveVault } from "./memory.mjs";
 import { loadPlan, loadState, mutateState, savePlan } from "./run.mjs";
 import {
   appendJsonl,
   ForgeError,
   isPlainObject,
+  matchesAny,
   nowIso,
   readJson,
   readJsonIfExists,
@@ -45,8 +47,19 @@ export const LENSES = {
   standards: { agent: "forge-review-standards", title: "Coding standards", focus: "code quality and design against the team's coding standards" },
   consistency: { agent: "forge-review-consistency", title: "App consistency", focus: "code quality and design consistency with the existing application" },
   risk: { agent: "forge-review-risk", title: "Errors & vulnerabilities", focus: "errors, endpoint failures, vulnerabilities and regressions introduced" },
+  tests: { agent: "forge-review-tests", title: "Test coverage", focus: "new or changed behaviour that no test exercises" },
+  migrations: { agent: "forge-review-migrations", title: "Database migrations", focus: "database migration safety (data loss, locking, rollback, deploy ordering)" },
 };
-const LENS_ORDER = ["risk", "standards", "consistency"];
+const LENS_ORDER = ["risk", "migrations", "standards", "consistency", "tests"];
+
+/** Lenses for this change: the configured ones plus conditional lenses whose file globs match. */
+export function activeLenses(cfg, changedPaths) {
+  const lenses = [...cfg.review.lenses];
+  for (const [lens, globs] of Object.entries(cfg.review.conditionalLenses ?? {})) {
+    if (!lenses.includes(lens) && changedPaths.some((p) => matchesAny(p, globs))) lenses.push(lens);
+  }
+  return lenses;
+}
 const PRIORITY_MEANING = {
   P1: "Must fix before merge — security hole, data loss, crash, broken endpoint/contract or build",
   P2: "Should fix before merge — likely bug, missing error handling or a serious standards breach",
@@ -231,15 +244,28 @@ export function prepareReview(root, reviewId, cfg, opts = {}) {
   meta.files = files.length;
   meta.standardsFiles = standards;
   meta.status = "prepared";
-  meta.lenses = Object.fromEntries(cfg.review.lenses.map((l) => [l, "pending"]));
+  meta.lenses = Object.fromEntries(activeLenses(cfg, changed.map((f) => f.path)).map((l) => [l, "pending"]));
   saveMeta(root, meta);
 
   const rel = (p) => path.relative(root, p).split(path.sep).join("/");
-  const context = renderContext(meta, changed, standards, cfg);
+  let context = renderContext(meta, changed, standards, cfg);
+  // Team memory: relevant company notes, recurring findings in this repo (best effort).
+  if (cfg.memory?.enabled) {
+    try {
+      const v = resolveVault(cfg);
+      if (v) {
+        const query = [meta.pr?.title ?? "", ...changed.map((f) => f.path.replace(/[/._-]+/g, " "))].join(" ").slice(0, 600);
+        context += `\n${buildContext(v.path, cfg, { repo: repoName(root), query, kind: "review" })}`;
+        meta.memory = v.path;
+      }
+    } catch (e) {
+      context += `\n_(Team memory unavailable: ${e.message})_\n`;
+    }
+  }
   writeText(path.join(dir, "context.md"), context);
   const F = forgeInvocation(root);
   const prompts = {};
-  for (const lens of cfg.review.lenses) {
+  for (const lens of Object.keys(meta.lenses)) {
     const L = LENSES[lens];
     if (!L) throw new ForgeError(`Unknown review lens "${lens}" in config. Known: ${Object.keys(LENSES).join(", ")}.`);
     prompts[lens] = {
@@ -510,7 +536,7 @@ export function summaryBody(meta, ranked, { inlineSet, skipped, missingLenses })
   const lines = [
     `## Forge review — ${verdictOf(ranked)}`,
     "",
-    `Reviewed ${meta.files} changed file(s) with three independent reviewers: coding standards, consistency with the application, and errors/endpoints/vulnerabilities.`,
+    `Reviewed ${meta.files} changed file(s) with ${Object.keys(meta.lenses ?? {}).length || 3} independent reviewers: ${Object.keys(meta.lenses ?? {}).map((l) => LENSES[l]?.title ?? l).join(", ").toLowerCase()}.`,
     "",
     "| Priority | Findings | Meaning |",
     "|---|---|---|",
@@ -548,13 +574,14 @@ export function rankReview(root, reviewId, cfg, { existingText = "", allowMissin
   const meta = loadMeta(root, reviewId);
   const dir = reviewDir(root, reviewId);
   if (meta.status === "init") throw new ForgeError("Review not prepared yet.");
-  const missingLenses = cfg.review.lenses.filter((l) => !fs.existsSync(path.join(dir, `findings-${l}.json`)));
+  const lensList = Object.keys(meta.lenses ?? {}).length ? Object.keys(meta.lenses) : cfg.review.lenses;
+  const missingLenses = lensList.filter((l) => !fs.existsSync(path.join(dir, `findings-${l}.json`)));
   if (missingLenses.length && !allowMissing) {
     throw new ForgeError(
       `No findings submitted yet by: ${missingLenses.map((l) => LENSES[l].agent).join(", ")}. Run those reviewers (or pass --allow-missing to rank anyway).`,
     );
   }
-  const all = cfg.review.lenses.flatMap((l) => readJsonIfExists(path.join(dir, `findings-${l}.json`), []));
+  const all = lensList.flatMap((l) => readJsonIfExists(path.join(dir, `findings-${l}.json`), []));
   const ranked = dedupeAndRank(all, { minConfidence: cfg.review.minConfidence });
   const existing = existingFingerprints(existingText);
   const fresh = ranked.filter((f) => !existing.has(f.fingerprint));

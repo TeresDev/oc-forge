@@ -8,7 +8,7 @@ import readline from "node:readline";
 const LOG = process.env.MOCK_ADO_LOG;
 const PR = JSON.parse(process.env.MOCK_ADO_PR || "{}");
 let nextThread = 1000;
-const threads = [];
+const threads = JSON.parse(process.env.MOCK_ADO_THREADS || "[]");
 
 const TOOLS = [
   {
@@ -41,6 +41,8 @@ const TOOLS = [
         rightFileStartOffset: { type: "number" },
         rightFileEndLine: { type: "number" },
         rightFileEndOffset: { type: "number" },
+        threadId: { type: "number" },
+        status: { type: "string" },
       },
       required: ["action", "repositoryId", "pullRequestId"],
     },
@@ -61,6 +63,15 @@ function call(name, args) {
     const t = { id: nextThread++, status: "active", comments: [{ id: 1, content: args.content }], threadContext: args.filePath ? { filePath: args.filePath, rightFileStart: { line: args.rightFileStartLine, offset: args.rightFileStartOffset }, rightFileEnd: { line: args.rightFileEndLine, offset: args.rightFileEndOffset } } : null };
     threads.push(t);
     return t;
+  }
+  if (name === "repo_pull_request_thread_write" && args.action === "reply") {
+    const t = threads.find((x) => x.id === Number(args.threadId));
+    if (!t) return { error: `thread ${args.threadId} not found` };
+    if (!args.content) return { error: "content is required" };
+    const c = { id: t.comments.length + 1, content: args.content };
+    t.comments.push(c);
+    if (args.status) t.status = args.status;
+    return { ...c, status: t.status };
   }
   return { error: `unsupported ${name}/${args.action}` };
 }

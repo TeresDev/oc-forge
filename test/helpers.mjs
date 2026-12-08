@@ -48,8 +48,9 @@ export function cfg(overrides = {}) {
 }
 
 /** Run the forge CLI; returns {code, stdout, stderr, json}. */
-export function forge(cwd, args, input) {
-  const r = spawnSync(process.execPath, [FORGE_BIN, ...args], { cwd, encoding: "utf8", input });
+export function forge(cwd, args, input, env = {}) {
+  // Memory is off unless a test opts in with FORGE_VAULT, so tests never touch a real vault.
+  const r = spawnSync(process.execPath, [FORGE_BIN, ...args], { cwd, encoding: "utf8", input, env: { ...process.env, FORGE_MEMORY: "off", ...env } });
   let json;
   try {
     json = JSON.parse(r.stdout);
