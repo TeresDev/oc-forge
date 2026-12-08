@@ -10,6 +10,7 @@ import { formatValidation, validatePlan } from "../lib/plan.mjs";
 import * as R from "../lib/run.mjs";
 import * as V from "../lib/review.mjs";
 import { writeReport } from "../lib/report.mjs";
+import { sync, syncAbort, syncContinue, syncStatus } from "../lib/sync.mjs";
 import { ForgeError, getPath, readJson } from "../lib/util.mjs";
 
 const HELP = `forge — Forge for OpenCode runtime
@@ -50,6 +51,12 @@ REVIEWS
   forge review to-tasks <reviewId> [--max-priority P1]
   forge review show <reviewId> | list
 
+BRANCH SYNC
+  forge sync [--base main|master] [--remote origin]
+      stash (incl. untracked) → checkout base → pull (fast-forward) → checkout feature
+      → merge base → unstash. Stops safely on conflicts.
+  forge sync --continue | --abort | --status
+
 CONFIG
   forge config show | get <key> | path
   forge doctor
@@ -70,7 +77,7 @@ function readStdin() {
 }
 
 async function main(argv) {
-  const { _: pos, flags } = parseArgs(argv, { booleans: ["json", "allow-dirty", "allow-missing", "no-fetch", "help", "dry-run"] });
+  const { _: pos, flags } = parseArgs(argv, { booleans: ["json", "allow-dirty", "allow-missing", "no-fetch", "help", "dry-run", "continue", "abort", "status"] });
   const [group, cmd, ...rest] = pos;
   if (!group || flags.help || group === "help") return out(HELP);
   const root = projectRoot(flags);
@@ -264,6 +271,13 @@ async function main(argv) {
     }
     case "review list":
       return out(V.listReviews(root).map(({ reviewId, mode, status, verdict, counts }) => ({ reviewId, mode, status, verdict, counts })));
+
+    // ------------------------------------------------------------ branch sync
+    case "sync": {
+      const r = flags.continue ? syncContinue(root) : flags.abort ? syncAbort(root) : flags.status ? syncStatus(root) : sync(root, { base: str(flags.base), remote: str(flags.remote) });
+      out(r);
+      return ["merge-conflict", "stash-conflict"].includes(r.status) ? 1 : 0;
+    }
 
     // ------------------------------------------------------------ config & install
     case "config show":

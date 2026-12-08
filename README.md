@@ -84,11 +84,36 @@ Restart OpenCode after installing.
 | `/forge-resume [runId]` | Requeue tasks a crashed session left in flight, then continue |
 | `/forge-review <PR id or URL>` | Standalone three-lens review of an Azure DevOps PR, posted as comments |
 | `/forge-status [runId]` | Show run status |
+| `/forge-sync [--base <branch>]` | Bring your feature branch up to date with main/master before you commit, push or open a PR (see below) |
 
 Headless: `opencode run --command forge-review 1234`, or `opencode run --agent forge "Add CSV export to the orders page"`.
 
 Run `/forge-review` from a clone of the PR's repository. Forge fetches the PR branches into
 `refs/forge-review/<id>/*` and reads files at the PR commit, so your checkout and branches are never touched.
+
+## Syncing your feature branch with main/master
+
+When your dev work is done, say "sync my branch with main" (the `forge-sync` **skill** triggers on requests like
+this) or run `/forge-sync`. It replaces the manual routine with one safe command:
+
+```
+git stash -u → git checkout main → git pull → git checkout feature → git merge main → git stash pop
+```
+
+`node .opencode/forge/bin/forge.mjs sync` (which you can also run yourself):
+
+* auto-detects the base branch: the remote's default branch, then `main`, then `master` (override with `--base develop`);
+* stashes tracked **and untracked** changes under a named stash and pops exactly that stash, never someone else's;
+* updates local main/master **fast-forward only**, so local commits on main are never rewritten. If main has unpushed
+  commits, it stops and restores everything;
+* stops on a **merge conflict** with the merge in progress and your work still stashed. Resolve the files, `git add`
+  them, then run `forge sync --continue`, which commits the merge and restores your work. Or run `forge sync --abort`
+  to put everything back;
+* if your uncommitted work itself conflicts with main's changes, keeps the stash and tells you which files to resolve.
+  Nothing is ever lost.
+
+It never resets, cleans, force-pushes or pushes. After a successful sync, the agent carries on with the commit, push or
+PR you asked for.
 
 ## The review
 
@@ -132,7 +157,7 @@ State is written atomically after each transition, so `/forge-resume` picks up e
 ## Development
 
 ```bash
-npm test                                   # 46 unit/integration tests (real git repos, real processes)
+npm test                                   # 55 unit/integration tests (real git repos, real processes)
 OPENCODE_BIN=$(which opencode) npm run test:e2e
 ```
 The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible API gateway and a mock Azure DevOps MCP server. It proves that:
@@ -141,6 +166,7 @@ The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible
 * every non-planner agent's requests go to the Luna model, while the planner uses its own;
 * the whole pipeline (plan → build → verify → commit → integrate → three parallel reviewers → rank → finish) runs with no permission refusals;
 * `/forge-review 42` posts correctly anchored comments and a summary through the MCP tools;
-* builders' `git commit` is denied.
+* builders' `git commit` is denied;
+* `/forge-sync` makes OpenCode's default agent load the `forge-sync` skill and sync a dirty feature branch with an updated main.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.

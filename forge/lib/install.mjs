@@ -102,6 +102,14 @@ export function renderAgent(tpl, { target, vars, partials, models }) {
   return `${fm.join("\n")}\n${substitute(body, vars, partials).trim()}\n`;
 }
 
+/** Skills use the Agent Skills SKILL.md format, identical for OpenCode v1 and v2. */
+export function renderSkill(tpl, { vars, partials }) {
+  const { meta, body } = tpl;
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(meta.name ?? "")) throw new ForgeError(`Skill name "${meta.name}" must be lowercase-hyphenated.`);
+  const fm = ["---", `name: ${meta.name}`, `description: ${q(meta.description)}`, GENERATED_MARK, "---"];
+  return `${fm.join("\n")}\n${substitute(body, vars, partials).trim()}\n`;
+}
+
 export function renderCommand(tpl, { target, vars, partials }) {
   const { meta, body } = tpl;
   const fm = ["---", GENERATED_MARK, `description: ${q(meta.description)}`];
@@ -250,6 +258,16 @@ function renderAll({ home, configRoot, target, scope, projectDir, models, force 
     const tpl = parseTemplate(fs.readFileSync(path.join(templatesDir, "commands", f), "utf8"), f);
     emit("commands", f, renderCommand(tpl, { target, vars, partials }));
   }
+  const skillsDir = path.join(templatesDir, "skills");
+  if (fs.existsSync(skillsDir)) {
+    for (const name of fs.readdirSync(skillsDir).sort()) {
+      const file = path.join(skillsDir, name, "SKILL.md");
+      if (!fs.existsSync(file)) continue;
+      const tpl = parseTemplate(fs.readFileSync(file, "utf8"), `skills/${name}`);
+      if (tpl.meta.name !== name) throw new ForgeError(`skills/${name}: name must match the folder name.`);
+      emit("skills", `${name}/SKILL.md`, renderSkill(tpl, { vars, partials }));
+    }
+  }
   return written;
 }
 
@@ -281,6 +299,9 @@ export function uninstall({ scope = "project", dir = process.cwd() } = {}) {
     if (fs.existsSync(p) && fs.readFileSync(p, "utf8").includes(GENERATED_MARK)) {
       fs.rmSync(p);
       removed.push(f);
+      // Skills live in their own folder; remove it once empty.
+      const parent = path.dirname(p);
+      if (path.basename(path.dirname(parent)) === "skills" && fs.readdirSync(parent).length === 0) fs.rmdirSync(parent);
     }
   }
   const keep = path.join(home, "forge.json");

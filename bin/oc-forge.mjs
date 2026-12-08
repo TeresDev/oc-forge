@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseArgs } from "../forge/lib/args.mjs";
 import { FORGE_HOME } from "../forge/lib/config.mjs";
 import { findRepoRoot } from "../forge/lib/git.mjs";
-import { doctor, install, parseTemplate, readManifest, reconfigureModels, renderAgent, renderCommand, uninstall } from "../forge/lib/install.mjs";
+import { doctor, install, parseTemplate, readManifest, reconfigureModels, renderAgent, renderCommand, renderSkill, uninstall } from "../forge/lib/install.mjs";
 import { ForgeError } from "../forge/lib/util.mjs";
 
 const HELP = `oc-forge — Forge for OpenCode
@@ -56,7 +56,7 @@ function main(argv) {
       console.log(`  worker model (all agents except planner): ${m.models.default}`);
       console.log(`  planner model: ${m.models.planner === "inherit" ? "inherit — choose it in the TUI with /models" : m.models.planner}`);
       console.log(`  ${m.files.length} files: ${m.files.join(", ")}`);
-      console.log("\nRestart OpenCode, then use /forge <idea>, /forge-plan, /forge-build, /forge-review <PR>, /forge-status.");
+      console.log("\nRestart OpenCode, then use /forge <idea>, /forge-plan, /forge-build, /forge-review <PR>, /forge-status, /forge-sync\n(or just ask to “sync my branch with main” — the forge-sync skill handles it).");
       if (m.scope === "project") console.log("Tip: commit .opencode/ so your team gets the same agents (Forge state lives in .forge/, which is git-excluded).");
       return 0;
     }
@@ -101,6 +101,10 @@ function renderCheck() {
     }
     for (const f of fs.readdirSync(path.join(tdir, "commands"))) {
       renderCommand(parseTemplate(fs.readFileSync(path.join(tdir, "commands", f), "utf8"), f), { target, vars, partials });
+      n++;
+    }
+    for (const name of fs.readdirSync(path.join(tdir, "skills"))) {
+      renderSkill(parseTemplate(fs.readFileSync(path.join(tdir, "skills", name, "SKILL.md"), "utf8"), name), { vars, partials });
       n++;
     }
   }

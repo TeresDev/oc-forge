@@ -23,7 +23,7 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   const oc = path.join(dir, ".opencode");
   assert.equal(m.models.default, "gateway/gpt-6-luna");
   assert.equal(m.models.planner, "inherit");
-  assert.equal(m.files.length, 15);
+  assert.equal(m.files.length, 17);
   assert.ok(fs.existsSync(path.join(oc, "forge/bin/forge.mjs")), "runtime copied");
   assert.ok(fs.existsSync(path.join(oc, "forge/templates/agents/forge.md")), "templates copied for re-rendering");
 
@@ -102,7 +102,7 @@ test("install refuses to overwrite agent files it did not create; uninstall remo
   fs.writeFileSync(path.join(dir, ".opencode/agents/other.md"), "keep me");
   install({ dir, target: "v1", model: "gw/luna", force: true });
   const u = uninstall({ dir });
-  assert.equal(u.removed.length, 15);
+  assert.equal(u.removed.length, 17);
   assert.ok(fs.existsSync(path.join(dir, ".opencode/agents/other.md")));
   assert.ok(!fs.existsSync(path.join(dir, ".opencode/forge")));
   assert.ok(fs.existsSync(path.join(dir, ".opencode/forge.json.bak")));
@@ -111,7 +111,7 @@ test("install refuses to overwrite agent files it did not create; uninstall remo
 test("oc-forge CLI: render-check and help", () => {
   const r = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "render-check"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /30 renders OK/);
+  assert.match(r.stdout, /34 renders OK/);
   const h = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "help"], { encoding: "utf8" });
   assert.match(h.stdout, /auto:luna/);
 });

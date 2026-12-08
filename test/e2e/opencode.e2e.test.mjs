@@ -449,3 +449,60 @@ test("/forge-review posts ranked findings to the Azure DevOps PR through the MCP
     await gw.close();
   }
 });
+
+// ------------------------------------------------------------------------------------------------
+// /forge-sync: OpenCode's default agent discovers the forge-sync skill, loads it and syncs the branch.
+
+test("/forge-sync: the default agent loads the forge-sync skill and syncs the feature branch with main", { skip: !available && "opencode binary not found", timeout: 600_000 }, async () => {
+  const g = (cwd, ...a) => {
+    const r = spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+    return r.stdout;
+  };
+  const seed = makeRepo({ "app.txt": "v1\n" });
+  const origin = path.join(tmpDir(), "origin.git");
+  g(seed, "init", "-q", "--bare", "-b", "main", origin);
+  g(seed, "remote", "add", "origin", origin);
+  g(seed, "push", "-q", "origin", "main");
+  const dir = path.join(tmpDir(), "me");
+  g(tmpDir(), "clone", "-q", origin, dir);
+  g(dir, "checkout", "-q", "-b", "feature/sync");
+
+  const gw = await startMockGateway((req) => {
+    if (!req.tools.includes("skill")) return { text: "Sync session" }; // title generation etc.
+    const n = req.toolResults.length;
+    if (n === 0) {
+      assert.match(req.system, /forge-sync/, "the skill is advertised to the agent");
+      return { toolCall: { name: "skill", args: { name: "forge-sync" } } };
+    }
+    if (n === 1) return { toolCall: bash(`${F} sync`, "Sync branch with main") };
+    return { text: `SYNC REPORTED: ${req.toolResults.at(-1).slice(0, 200)}` };
+  });
+  try {
+    const env = isolatedEnv();
+    writeGatewayConfig(dir, gw.port); // commits opencode.json on the feature branch
+    const inst = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "install", "--model", "gateway/gpt-6-luna"], { cwd: dir, env: { ...env, PWD: dir }, encoding: "utf8" });
+    assert.equal(inst.status, 0, inst.stderr);
+    assert.ok(fs.existsSync(path.join(dir, ".opencode/skills/forge-sync/SKILL.md")));
+    // A teammate updates main; we have uncommitted work (and an untracked .opencode/ install).
+    const mate = path.join(tmpDir(), "mate");
+    g(tmpDir(), "clone", "-q", origin, mate);
+    fs.writeFileSync(path.join(mate, "app.txt"), "v2 from main\n");
+    g(mate, "commit", "-qam", "main moves on");
+    g(mate, "push", "-q", "origin", "main");
+    fs.writeFileSync(path.join(dir, "wip.txt"), "my uncommitted work\n");
+
+    const run = await runOpencode(dir, env, ["run", "--command", "forge-sync", "--format", "json", ""]);
+    const agentReqs = gw.log.filter((l) => l.tools.includes("skill"));
+    assert.ok(agentReqs.length >= 3, `agent ran the skill flow (stderr: ${run.err.slice(-1500)})`);
+    assert.match(agentReqs[1].toolResults[0], /Sync the feature branch with main\/master/, "skill content loaded");
+    assert.match(agentReqs[2].toolResults[1], /"status": "synced"/, agentReqs[2].toolResults[1]);
+    assert.equal(fs.readFileSync(path.join(dir, "app.txt"), "utf8"), "v2 from main\n", "main merged in");
+    assert.equal(fs.readFileSync(path.join(dir, "wip.txt"), "utf8"), "my uncommitted work\n", "wip restored");
+    assert.ok(fs.existsSync(path.join(dir, ".opencode/forge/bin/forge.mjs")), "tooling untouched by the stash");
+    assert.equal(g(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(), "feature/sync");
+    assert.equal(g(dir, "stash", "list").trim(), "");
+  } finally {
+    await gw.close();
+  }
+});
