@@ -75,6 +75,8 @@ if (IN_PLACE) {
 
 // ---- isolated OpenCode
 const env = { ...process.env, FORGE_MEMORY: "off", FORGE_OPENCODE_BIN: BIN, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", PWD: work };
+// Room to write after thinking: adaptive-thinking models can otherwise spend the whole output budget reasoning.
+if (args["output-max"]) env.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX = String(args["output-max"]);
 if (key) env.ANTHROPIC_API_KEY = key;
 for (const k of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
   env[k] = path.join(OUT, "oc", k.toLowerCase());

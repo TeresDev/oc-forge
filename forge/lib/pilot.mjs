@@ -127,6 +127,17 @@ function planning(root, runId, cfg, state, F, notes) {
   if (!fs.existsSync(planFile)) {
     if (rounds >= MAX_PLAN_ROUNDS) return { stop: true, reason: `The planner did not write ${relPlan} after ${rounds} attempts.` };
     const ctx = plannerContext(root, runId, state, cfg);
+    if (rounds > 0) {
+      // The last attempt saved nothing — typically the model spent its whole output budget thinking about the
+      // entire plan. Make it write early and design batch by batch.
+      return planner(
+        `Plan Forge run \`${runId}\`. Goal: ${state.goal}\n${ctx ? `${ctx}\n` : ""}` +
+          `IMPORTANT: the previous planning attempt ran out of output before saving anything. Do not design the whole plan ` +
+          `before writing. Right after reading the repository, write \`${relPlan}\` with the goal, context and acceptance and ` +
+          `\`"tasks": []\`. Then design and add the tasks a few at a time (at most 8 per batch) with ` +
+          `\`${F} plan append ${runId}\` (JSON array on stdin), in dependency order, and finish with \`${F} plan validate ${runId}\`.`,
+      );
+    }
     return planner(
       `Plan Forge run \`${runId}\`. Goal: ${state.goal}\n${ctx ? `${ctx}\n` : ""}` +
         `Write the plan JSON to \`${relPlan}\` and make \`${F} plan validate ${runId}\` pass. ` +

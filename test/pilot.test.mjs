@@ -128,3 +128,12 @@ test("advance stops with a reason when the plan can't be accepted (dirty tree)",
   assert.equal(r.json.stop, true);
   assert.match(r.json.reason, /uncommitted changes/);
 });
+
+test("a planner attempt that saved nothing gets a write-early, batch-by-batch retry prompt", () => {
+  const dir = makeRepo();
+  const first = forge(dir, ["advance", "--goal", "Provide a sum helper with tests"]).json;
+  assert.doesNotMatch(first.launch[0].prompt, /previous planning attempt/);
+  const retry = advance(dir, first.runId);
+  assert.deepEqual(agents(retry), ["forge-planner"]);
+  assert.match(retry.launch[0].prompt, /previous planning attempt ran out of output[\s\S]*"tasks": \[\][\s\S]*plan append/);
+});
