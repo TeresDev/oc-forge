@@ -144,6 +144,11 @@ Run `/forge-review` from a clone of the PR's repository. Forge fetches the PR br
 
 Most of a run's time is model round trips, so Forge keeps them to a minimum:
 
+* **The orchestrator only launches agents.** `forge advance` runs every mechanical step in one call, then returns
+  the agents to launch and their prompts. Those steps are validation, critique rounds, accepting the plan,
+  verify/commit, starting tasks, run checks, review set-up, ranking, fix tasks and the report. A 2-task run costs the
+  orchestrator 12 model calls: one advance per batch of agents, plus the final reply.
+
 * **One step per task after the builder.** `task finish` verifies, records the verdict and commits. The verifier
   agent is only launched for criteria that need judgement (`review` checks); machine checks never need it.
 * **No double test runs.** The builder's self-check result is reused when the code hasn't changed since
