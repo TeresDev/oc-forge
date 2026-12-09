@@ -18,11 +18,17 @@ jobs:
       - run: node bin/oc-forge.mjs render-check
   e2e:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The pinned release, and OpenCode's newest dev build (catches format changes before they ship).
+        opencode: ["1.19.6", "dev"]
+    name: e2e (opencode ${{ matrix.opencode }})
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: git config --global user.email ci@forge.test && git config --global user.name "Forge CI"
-      - run: npm install -g opencode-ai@1.19.6
+      - run: npm install -g opencode-ai@${{ matrix.opencode }}
       - run: OPENCODE_BIN=$(which opencode) npm run test:e2e
