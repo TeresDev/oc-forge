@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { parseAdoRemote } from "./ado.mjs";
 import { runChecks } from "./checks.mjs";
 import * as G from "./git.mjs";
 import { formatValidation, normalizePlan, normPath, validatePlan, writesOf } from "./plan.mjs";
@@ -585,6 +586,20 @@ export async function verifyRun(root, runId, cfg) {
   saveState(root, state);
   event(root, runId, "run.verified", { failed: results.filter((r) => r.status === "fail").map((r) => r.id) });
   return results;
+}
+
+/**
+ * Whether the run needs the integrator after its run-level checks: pushing a PR branch (address mode) or finding /
+ * creating an Azure DevOps pull request (origin is an Azure DevOps repo). Otherwise there is nothing to deliver.
+ */
+export function integrationNeeded(root, runId, cfg) {
+  const state = loadState(root, runId);
+  if (state.mode === "address") return { needed: true, reason: "push the fixes to the PR branch" };
+  const origin = G.remoteUrl(root);
+  if (origin && parseAdoRemote(origin)) {
+    return { needed: true, reason: cfg.delivery?.createPullRequest ? "find or create the Azure DevOps pull request" : "find the Azure DevOps pull request" };
+  }
+  return { needed: false, reason: origin ? "origin is not an Azure DevOps repository" : "no origin remote" };
 }
 
 export function setRunStatus(root, runId, status, extra = {}) {

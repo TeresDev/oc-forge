@@ -240,6 +240,28 @@ test("with OpenCode available: checks before and after, and rolls everything bac
   assert.equal(snapshot(), before);
 });
 
+test("permission rules must be enforced: auto picks the format OpenCode applies; a forced wrong format rolls back", () => {
+  const env = (k, v) => (v === undefined ? delete process.env[k] : (process.env[k] = v));
+  // This "OpenCode" reports 1.x but only applies v2 rules (like a build between formats).
+  env("FAKE_OC_FORMAT", "v2");
+  try {
+    const dir = makeRepo();
+    const before = fs.readdirSync(dir).sort();
+    assert.throws(() => install({ dir, target: "v1", model: "gw/luna", opencodeBin: FAKE_OC }), /does not apply their permission rules in the v1 format/);
+    assert.deepEqual(fs.readdirSync(dir).sort(), before, "rolled back");
+    const m = install({ dir, target: "auto", model: "gw/luna", opencodeBin: FAKE_OC });
+    assert.equal(m.target, "v2");
+    assert.match(m.formatNote, /ignored the v1 rules; installed the v2 format/);
+    assert.match(read(path.join(dir, ".opencode/agents/forge-builder.md")), /\npermissions:\n/);
+    uninstall({ dir });
+  } finally {
+    env("FAKE_OC_FORMAT");
+  }
+  // The normal case: v1 applied, auto stays on v1.
+  const dir = makeRepo();
+  assert.equal(install({ dir, model: "gw/luna", opencodeBin: FAKE_OC }).target, "v1");
+});
+
 test("oc-forge CLI: render-check and help", () => {
   const r = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "render-check"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);

@@ -199,7 +199,7 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
           () => bash(`${F} task finish ${runId} T1`), // → needs-review (T1-AC2)
           () => task("forge-verifier", `Verify Forge task T1 of run ${runId}`),
           () => bash(`${F} task finish ${runId} T1`), // → done (verdict + commit)
-          () => task("forge-integrator", `Integrate Forge run \`${runId}\`: run the run-level checks, then find or (if configured) create the Azure DevOps pull request.`),
+          () => bash(`${F} run verify ${runId}`), // integration.needed is false (no Azure DevOps remote): no integrator
           () => bash(`${F} review init --run ${runId}`),
           () => bash(`${F} review prepare ${find(R, /"reviewId": "([^"]+)"/)}`),
           () => {
@@ -284,7 +284,10 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
 
     // Every agent spoke, each on the right model.
     const agents = new Set(gw.log.map((l) => l.agent));
-    for (const a of ["Forge", "Forge planner", "Forge builder", "Forge verifier", "Forge integrator", "Forge standards reviewer", "Forge consistency reviewer", "Forge risk reviewer", "Forge test-coverage reviewer"]) {
+    assert.ok(!gw.log.some((l) => l.agent === "Forge integrator"), "no integrator without an Azure DevOps remote");
+    const verifyOut = gw.log.filter((l) => l.agent === "Forge").at(-1).toolResults.find((r) => r.includes('"integration"'));
+    assert.match(verifyOut, /"needed": false/);
+    for (const a of ["Forge", "Forge planner", "Forge builder", "Forge verifier", "Forge standards reviewer", "Forge consistency reviewer", "Forge risk reviewer", "Forge test-coverage reviewer"]) {
       assert.ok(agents.has(a), `${a} ran`);
     }
     for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) {

@@ -111,7 +111,8 @@ function printInstall(m) {
     console.log("\nName clashes — a real install would stop here and change nothing:");
     for (const c of p.clashes) console.log(`  - ${c.name}: ${c.where}`);
   }
-  if (m.checked === "opencode") console.log(m.dryRun ? "\nOpenCode loads your current setup; the install would be re-checked with it and rolled back on any problem." : "\nChecked with OpenCode: your configuration still loads, Forge's agents/commands/skills are in effect, and nothing of yours changed.");
+  if (m.formatNote) console.log(`  note: ${m.formatNote}`);
+  if (m.checked === "opencode") console.log(m.dryRun ? "\nOpenCode loads your current setup; the install would be re-checked with it and rolled back on any problem." : "\nChecked with OpenCode: your configuration still loads, Forge's agents/commands/skills are in effect with their permission rules enforced, and nothing of yours changed.");
   else if (m.checked === "opencode-not-found") console.log("\n! OpenCode wasn't found on PATH, so the result couldn't be checked with it. Run `opencode debug config` in the project to confirm it loads.");
   else console.log("\n! The OpenCode check was skipped (--no-verify).");
   if (!m.dryRun) console.log("\nRestart OpenCode, then use /forge <idea>, /forge-review <PR>, /forge-sync … Remove everything with `oc-forge uninstall`.");

@@ -72,10 +72,12 @@ planner context: "Team memory briefing: `<runDir>/memory.md`".
 {{> build-loop}}
 
 ## 3. Integrate
-Launch `forge-integrator` with:
-> Integrate Forge run `<runId>`: run the run-level checks, then find or (if configured) create the Azure DevOps pull request.
+Run the run-level checks yourself: `{{FORGE}} run verify <runId>`.
+- `status` is `pass` and `integration.needed` is `true` → launch `forge-integrator` with:
+  > Deliver Forge run `<runId>` — its run-level checks already passed.
+- `status` is `pass` and `integration.needed` is `false` → nothing to deliver (no Azure DevOps remote); go to step 4.
 
-If it reports failing run-level checks, launch `forge-planner` with:
+If any run-level check fails, launch `forge-planner` with:
 > Forge run `<runId>` is built but run-level checks fail: <the failing check ids and key output>.
 > Write ONLY the new fix tasks (a JSON array of task objects, ids starting with `I`) to `.forge/runs/<runId>/amend.json`
 > and make `{{FORGE}} plan amend <runId> .forge/runs/<runId>/amend.json --dry-run` pass.

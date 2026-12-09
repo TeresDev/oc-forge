@@ -173,7 +173,7 @@ async function main(argv) {
       const id = R.resolveRunId(root, rest[0]);
       const results = await R.verifyRun(root, id, cfg);
       const failed = results.filter((r) => r.status === "fail");
-      out({ runId: id, status: failed.length ? "fail" : "pass", results });
+      out({ runId: id, status: failed.length ? "fail" : "pass", results, integration: R.integrationNeeded(root, id, cfg) });
       return failed.length ? 1 : 0;
     }
     case "run finish": {

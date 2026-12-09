@@ -553,13 +553,45 @@ function verifyAgainst({ before, after, outputs, configRoot, skip }) {
  *   force?: boolean, dryRun?: boolean, share?: boolean, verify?: boolean, opencodeBin?: string, source?: string, listing?: string}} opts
  */
 export function install(opts = {}) {
+  if (opts.target && opts.target !== "auto") return installOnce(opts);
+  // auto: the format the OpenCode version suggests; if OpenCode loads it but doesn't enforce Forge's permission
+  // rules, roll back and try the other format (OpenCode builds differ in which agent format they read).
+  const detected = detectTarget(opts.opencodeBin ?? defaultBin());
+  try {
+    return installOnce({ ...opts, target: detected.target, detected });
+  } catch (e) {
+    if (e.code !== "RULES_NOT_ENFORCED") throw e;
+    const other = detected.target === "v1" ? "v2" : "v1";
+    try {
+      return { ...installOnce({ ...opts, target: other, detected }), formatNote: `OpenCode ${detected.version ?? ""} ignored the ${detected.target} rules; installed the ${other} format instead.` };
+    } catch (e2) {
+      if (e2.code !== "RULES_NOT_ENFORCED") throw e2;
+      throw new ForgeError("Nothing was installed: this OpenCode loads Forge's agents but applies their permission rules in neither the v1 nor the v2 format, so Forge's agents would run unrestricted.");
+    }
+  }
+}
+
+/** Is OpenCode applying Forge's permission rules? (the builder's `git push*` deny must be in its effective rules) */
+export function forgeRulesEnforced({ bin = defaultBin(), cwd = process.cwd() } = {}) {
+  const r = run(bin, ["debug", "agent", "forge-builder"], { cwd, env: { ...process.env, PWD: cwd }, timeout: 120_000 });
+  if (r.code !== 0) return null;
+  const d = lenientJson(r.stdout);
+  if (!d) return null;
+  const rules = d.permission ?? d.permissions ?? [];
+  return (Array.isArray(rules) ? rules : [rules]).some((x) => {
+    const t = JSON.stringify(x);
+    return t.includes("git push*") && t.includes('"deny"');
+  });
+}
+
+function installOnce(opts) {
   const scope = opts.scope ?? "project";
   const projectDir = path.resolve(opts.dir ?? process.cwd());
   const configRoot = scope === "global" ? globalConfigRoot() : path.join(projectDir, ".opencode");
   const source = opts.source ?? FORGE_HOME;
   const home = path.join(configRoot, "forge");
   const bin = opts.opencodeBin ?? defaultBin();
-  const detected = !opts.target || opts.target === "auto" ? detectTarget(bin) : { target: opts.target, version: null };
+  const detected = { ...(opts.detected ?? { version: null }), target: opts.target };
   const target = detected.target;
   if (!["v1", "v2"].includes(target)) throw new ForgeError("--target must be v1, v2 or auto.");
   const sameSource = path.resolve(source) === path.resolve(home);
@@ -663,6 +695,13 @@ export function install(opts = {}) {
       if (problems.length) {
         throw new ForgeError(`Install rolled back — your OpenCode setup is exactly as it was. OpenCode's check found:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
       }
+      if (forgeRulesEnforced({ bin, cwd: verifyCwd }) === false) {
+        const err = new ForgeError(
+          `Install rolled back — OpenCode loaded Forge's agents but does not apply their permission rules in the ${target} format, so they would run unrestricted.`,
+        );
+        err.code = "RULES_NOT_ENFORCED";
+        throw err;
+      }
     }
     tx.commit();
     return { ...manifest, ...report };
@@ -708,6 +747,7 @@ export function reconfigureModels({ home = FORGE_HOME, model, planner, listing, 
     if (before?.ok) {
       const problems = verifyAgainst({ before, after: opencodeView({ bin, cwd }), outputs, configRoot: manifest.configRoot, skip: namesOf([]) });
       if (problems.length) throw new ForgeError(`Model change rolled back — nothing changed. OpenCode's check found:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
+      if (forgeRulesEnforced({ bin, cwd }) === false) throw new ForgeError("Model change rolled back — OpenCode no longer applies Forge's permission rules.");
     }
     tx.commit();
   } catch (e) {
@@ -815,6 +855,9 @@ export function doctor({ root, home = FORGE_HOME }) {
       const names = manifest.files.filter((f) => !f.startsWith("skills/")).map((f) => f.split("/"));
       const missing = names.filter(([kind, file]) => !(file.replace(/\.md$/, "") in view[kind]));
       missing.length ? fail(`OpenCode does not load: ${missing.map((x) => x.join("/")).join(", ")}`) : pass("OpenCode loads its configuration, including every Forge agent and command");
+      const enforced = forgeRulesEnforced({ bin, cwd: root ?? process.cwd() });
+      if (enforced === false) fail(`OpenCode does not apply Forge's permission rules (${manifest.target} format) — reinstall with \`oc-forge install\` (auto-detects the format)`);
+      else if (enforced) pass(`OpenCode applies Forge's permission rules (${manifest.target} format)`);
     }
     const mcp = run(bin, ["mcp", "list"], { timeout: 60_000, cwd: root ?? process.cwd() });
     const text = `${mcp.stdout}\n${mcp.stderr}`;

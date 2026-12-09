@@ -4,6 +4,7 @@
 //   FAKE_OC_BROKEN=1          config fails to load (before and after install)
 //   FAKE_OC_BREAK_ON=<file>   config fails to load once <cwd>/<file> exists (simulates a file OpenCode rejects)
 //   FAKE_OC_EXTRA_AGENT=name  an agent defined somewhere the installer can't see (e.g. remote org config)
+//   FAKE_OC_FORMAT=v1|v2      which agent permission format this "OpenCode" applies (default v1)
 import fs from "node:fs";
 import path from "node:path";
 
@@ -49,6 +50,21 @@ else if (args === "debug config") {
     }
   }
   console.log(JSON.stringify(out, null, 2));
+} else if (args.startsWith("debug agent ")) {
+  // Only one agent format is understood (FAKE_OC_FORMAT, default v1); rules in the other format are ignored.
+  const name = args.slice("debug agent ".length).trim();
+  const file = path.join(cwd, ".opencode/agents", `${name}.md`);
+  if (!fs.existsSync(file)) {
+    console.error(`agent ${name} not found`);
+    process.exit(1);
+  }
+  const text = fs.readFileSync(file, "utf8");
+  const v1 = /\npermission:\n/.test(text) && /"git push\*": deny/.test(text);
+  const v2 = /\npermissions:\n/.test(text) && /resource: "git push\*", effect: "deny"/.test(text);
+  const understood = (process.env.FAKE_OC_FORMAT || "v1") === "v1" ? v1 : v2;
+  const permission = [{ permission: "*", action: "allow", pattern: "*" }];
+  if (understood) permission.push({ permission: "bash", pattern: "git push*", action: "deny" });
+  console.log(JSON.stringify({ name, ...fm(file), permission }, null, 2));
 } else if (args.startsWith("mcp list")) console.log("ado  connected");
 else {
   console.error(`fake opencode: unsupported ${args}`);

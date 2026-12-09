@@ -24,7 +24,7 @@ export const DEFAULTS = Object.freeze({
     maxCriteriaPerTask: 6,
     requireMachineCheck: true,
     // Plan critic: "auto" = only for plans with at least critiqueMinTasks tasks; "always"; "never".
-    critique: "auto",
+    critique: "always",
     critiqueMinTasks: 3,
     maxCheckTimeoutSec: 900,
     vagueTerms: [
