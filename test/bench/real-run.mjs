@@ -3,7 +3,7 @@
 // model (default: Claude Haiku via ANTHROPIC_API_KEY), and reports wall time per phase, model calls, tokens and the
 // outcome (tasks done, tests passing, review result). Nothing leaves this machine except the model calls.
 //
-//   ANTHROPIC_API_KEY=... node test/bench/real-run.mjs [--model anthropic/claude-haiku-5-5] [--forge <oc-forge checkout>]
+//   ANTHROPIC_API_KEY=... node test/bench/real-run.mjs [--model anthropic/claude-haiku-5-5] [--planner <model>] [--forge <oc-forge checkout>]
 //                                                     [--opencode <bin>] [--out <dir>] [--key-file <file>] [--label name]
 //
 // Everything runs in a throwaway folder with its own OpenCode config/data dirs; your own OpenCode setup is not used.
@@ -18,6 +18,7 @@ const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => (a.startsWith("--") ? [...acc, [a.slice(2), all[i + 1]?.startsWith("--") ? true : all[i + 1] ?? true]] : acc), []),
 );
 const MODEL = args.model ?? "anthropic/claude-haiku-5-5";
+const PLANNER = args.planner ?? MODEL;
 const FORGE_SRC = path.resolve(args.forge ?? REPO);
 const BIN = args.opencode ?? process.env.OPENCODE_BIN ?? "opencode";
 const LABEL = args.label ?? path.basename(FORGE_SRC);
@@ -28,7 +29,7 @@ const IDEA =
   "node:test tests for a normal discount, 0%, 100% and both invalid cases in test/discount.test.js.";
 
 const key = args["key-file"] ? fs.readFileSync(path.resolve(args["key-file"]), "utf8").trim() : process.env.ANTHROPIC_API_KEY;
-if (MODEL.startsWith("anthropic/") && !key) {
+if ([MODEL, PLANNER].some((m) => m.startsWith("anthropic/")) && !key) {
   console.error("Set ANTHROPIC_API_KEY (or pass --key-file <file>) for the Anthropic model.");
   process.exit(2);
 }
@@ -61,7 +62,7 @@ git("add", "-A");
 git("commit", "-qm", "shop");
 
 // ---- isolated OpenCode
-const env = { ...process.env, FORGE_MEMORY: "off", FORGE_OPENCODE_BIN: BIN, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", PWD: work };
+const env = { ...process.env, FORGE_MEMORY: "off", FORGE_OPENCODE_BIN: BIN, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", PWD: work };
 if (key) env.ANTHROPIC_API_KEY = key;
 for (const k of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) {
   env[k] = path.join(OUT, "oc", k.toLowerCase());
@@ -71,11 +72,11 @@ for (const k of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STAT
 fs.writeFileSync(path.join(work, "opencode.json"), JSON.stringify({ $schema: "https://opencode.ai/config.json", autoupdate: false, share: "disabled" }, null, 2));
 git("add", "opencode.json");
 git("commit", "-qm", "opencode config");
-const inst = spawnSync(process.execPath, [path.join(FORGE_SRC, "bin/oc-forge.mjs"), "install", "--model", MODEL, "--planner", MODEL], { cwd: work, env, encoding: "utf8" });
+const inst = spawnSync(process.execPath, [path.join(FORGE_SRC, "bin/oc-forge.mjs"), "install", "--model", MODEL, "--planner", PLANNER], { cwd: work, env, encoding: "utf8" });
 if (inst.status !== 0) throw new Error(`install failed: ${inst.stderr || inst.stdout}`);
 
 // ---- run /forge
-console.log(`[${LABEL}] running /forge with ${MODEL} in ${work}`);
+console.log(`[${LABEL}] running /forge with ${MODEL} (planner ${PLANNER}) in ${work}`);
 const t0 = Date.now();
 const result = await new Promise((resolve) => {
   const child = spawn(BIN, ["run", "--dir", work, "--command", "forge", "--format", "json", IDEA], { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -102,13 +103,25 @@ try {
 } catch {
   /* older OpenCode */
 }
-for (const s of sessions) {
-  const e = spawnSync(BIN, ["export", s.id], { cwd: work, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+// `session list` shows root sessions only; subagent sessions are found through each task tool call's sessionId.
+const queue = sessions.map((s) => s.id);
+const seen = new Set();
+while (queue.length) {
+  const id = queue.shift();
+  if (seen.has(id)) continue;
+  seen.add(id);
+  const e = spawnSync(BIN, ["export", id], { cwd: work, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   let data;
   try {
     data = JSON.parse(e.stdout.slice(e.stdout.indexOf("{")));
   } catch {
     continue;
+  }
+  for (const m of data.messages ?? []) {
+    for (const p of m.parts ?? []) {
+      const child = p.type === "tool" ? p.state?.metadata?.sessionId : null;
+      if (child) queue.push(child);
+    }
   }
   for (const m of data.messages ?? []) {
     if (m.info?.role !== "assistant") continue;
@@ -125,6 +138,8 @@ for (const s of sessions) {
     calls.cost += m.info.cost ?? 0;
   }
 }
+calls.sessions = seen.size;
+calls.cost = Math.round(calls.cost * 1000) / 1000;
 
 // ---- Forge's own timeline
 const runsDir = path.join(work, ".forge/runs");
@@ -150,6 +165,7 @@ const reviewMeta = (() => {
 const report = {
   label: LABEL,
   model: MODEL,
+  planner: PLANNER,
   forge: FORGE_SRC,
   exitCode: result.code,
   wallSec: Math.round(wallSec),
