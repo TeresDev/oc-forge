@@ -43,9 +43,13 @@ const sh = (cwd, cmd, a, env) => {
 };
 
 // ---- project: the sample shop, or a copy of --project
-const work = path.join(OUT, "project");
+// --in-place: work directly in --project (OpenCode's opencode.json is git-excluded there, not committed).
+const IN_PLACE = Boolean(args["in-place"]) && Boolean(args.project);
+const work = IN_PLACE ? path.resolve(args.project) : path.join(OUT, "project");
 const git = (...a) => sh(work, "git", ["-c", "user.email=bench@forge", "-c", "user.name=Forge Bench", ...a]);
-if (args.project) {
+if (IN_PLACE) {
+  fs.mkdirSync(OUT, { recursive: true });
+} else if (args.project) {
   sh(OUT, "git", ["clone", "-q", path.resolve(args.project), work]);
   git("config", "user.email", "bench@forge");
   git("config", "user.name", "Forge Bench");
@@ -78,8 +82,13 @@ for (const k of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STAT
 }
 // Non-interactive run: anything not explicitly allowed by an agent's permissions is denied rather than prompting.
 fs.writeFileSync(path.join(work, "opencode.json"), JSON.stringify({ $schema: "https://opencode.ai/config.json", autoupdate: false, share: "disabled" }, null, 2));
-git("add", "opencode.json");
-git("commit", "-qm", "opencode config");
+if (IN_PLACE) {
+  const ex = path.join(work, ".git", "info", "exclude");
+  if (!fs.readFileSync(ex, "utf8").includes("/opencode.json")) fs.appendFileSync(ex, "\n/opencode.json\n");
+} else {
+  git("add", "opencode.json");
+  git("commit", "-qm", "opencode config");
+}
 const inst = spawnSync(process.execPath, [path.join(FORGE_SRC, "bin/oc-forge.mjs"), "install", "--model", MODEL, "--planner", PLANNER], { cwd: work, env, encoding: "utf8" });
 if (inst.status !== 0) throw new Error(`install failed: ${inst.stderr || inst.stdout}`);
 
@@ -152,7 +161,7 @@ calls.cost = Math.round(calls.cost * 1000) / 1000;
 
 // ---- Forge's own timeline
 const runsDir = path.join(work, ".forge/runs");
-const runId = fs.existsSync(runsDir) ? fs.readdirSync(runsDir)[0] : null;
+const runId = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).sort().at(-1) : null;
 const events = runId ? fs.readFileSync(path.join(runsDir, runId, "events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 const state = runId ? JSON.parse(fs.readFileSync(path.join(runsDir, runId, "state.json"), "utf8")) : null;
 const at = (type, last = false) => {

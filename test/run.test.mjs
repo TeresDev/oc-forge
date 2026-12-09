@@ -287,3 +287,19 @@ test("finish reuses an unchanged self-check, and hands review criteria to the ve
   const done = forge(dir, ["task", "finish", runId, "T1"]);
   assert.equal(done.json.status, "done", done.stdout);
 });
+
+test("large plans can be written in batches with plan append", () => {
+  const dir = makeRepo();
+  const created = forge(dir, ["run", "new", "--goal", "Sum helper"]);
+  const { runId, planPath } = created.json;
+  const full = samplePlan();
+  assert.match(forge(dir, ["plan", "append", runId], JSON.stringify([full.tasks[0]])).stderr, /Write .*plan\.json first/);
+  fs.writeFileSync(path.join(dir, planPath), JSON.stringify({ ...full, tasks: [] }));
+  const a = forge(dir, ["plan", "append", runId], JSON.stringify([full.tasks[0]]));
+  assert.deepEqual([a.json.added, a.json.total], [["T1"], 1]);
+  assert.match(forge(dir, ["plan", "append", runId], JSON.stringify([full.tasks[0]])).stderr, /already in the plan: T1/);
+  assert.equal(forge(dir, ["plan", "append", runId], JSON.stringify([full.tasks[1]])).json.total, 2);
+  assert.equal(forge(dir, ["plan", "validate", runId]).code, 0);
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+  assert.match(forge(dir, ["plan", "append", runId], JSON.stringify([{ id: "T9" }])).stderr, /already accepted/);
+});

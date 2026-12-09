@@ -34,6 +34,7 @@ RUNS
 PLANS
   forge plan validate <runId|file>         schema + granularity rules (exit 1 when invalid)
   forge plan accept [runId] [--allow-dirty] lock the plan, create the run branch
+  forge plan append <runId>                append a batch of tasks (JSON array on stdin) to a plan being written
   forge plan amend <runId> <tasks.json> [--dry-run]   append tasks to an accepted plan
   forge plan show [runId]
 
@@ -237,6 +238,17 @@ async function main(argv) {
       const [id, file] = need(rest, 2, "forge plan amend <runId> <tasks.json> [--dry-run]");
       const r = R.amendPlan(root, id, readJson(path.resolve(root, file)), cfg, { dryRun: Boolean(flags["dry-run"]) });
       return out({ runId: id, ...r, ...(flags["dry-run"] ? {} : { next: R.nextAction(root, id, cfg) }) });
+    }
+    case "plan append": {
+      const [id] = need(rest, 1, "forge plan append <runId> (JSON array of tasks on stdin or --file)");
+      const text = flags.file ? fs.readFileSync(path.resolve(root, String(flags.file)), "utf8") : readStdin();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (e) {
+        throw new ForgeError(`Tasks must be a JSON array: ${e.message}`);
+      }
+      return out({ runId: id, ...R.appendPlanTasks(root, id, parsed), next: `Append more, or run \`forge plan validate ${id}\`.` });
     }
     case "plan critique": {
       const [id] = need(rest, 1, "forge plan critique <runId> (JSON {verdict, issues} on stdin or --file)");

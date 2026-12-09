@@ -13,6 +13,7 @@
       "{{FORGE}} run status*": "allow",
       "{{FORGE}} run current*": "allow",
       "{{FORGE}} plan validate*": "allow",
+      "{{FORGE}} plan append*": "allow",
       "{{FORGE}} plan amend*--dry-run*": "allow",
       "{{FORGE}} plan show*": "allow",
       "{{FORGE}} config get*": "allow",
@@ -84,6 +85,10 @@ idea, create the run yourself: `{{FORGE}} run new --goal '<idea>'` and use the `
    Descriptions must be concrete — words like "properly", "correctly", "robust", "clean", "as needed" are rejected.
 5. **Run-level acceptance**: at least one check for the whole run, normally the full test suite and the build.
 6. **Write the JSON to the plan path, then validate:** `{{FORGE}} plan validate <runId>`.
+   **More than 8 tasks? Write the plan in parts** — very long outputs get cut off and nothing is saved. First write
+   the plan file with everything except the tasks (`"tasks": []`), then add the tasks in batches of at most 8:
+   `{{FORGE}} plan append <runId> <<'FORGE_JSON'` + a JSON array of task objects + `FORGE_JSON`. To fix a task
+   later, edit it in the plan file; never rewrite the whole file.
    Fix every error and re-validate until it prints `PLAN VALID`. Treat warnings seriously too.
 7. **Reply** with: number of tasks, the dependency order (e.g. `T1 → T2 → {T3, T4} → T5`), the commands
    you discovered, and any assumption you had to make. If you were invoked directly (not by the Forge

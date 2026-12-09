@@ -118,6 +118,29 @@ export function newRun(root, goal, opts = {}) {
   return { runId, runDir: runDir(root, runId), planPath: planPath(root, runId) };
 }
 
+/**
+ * Append tasks to a plan that is still being written (status "planning"). Large plans are written in batches so no
+ * single model output has to hold the whole plan (long outputs get cut off). Full validation is `plan validate`.
+ */
+export function appendPlanTasks(root, runId, raw) {
+  const state = loadState(root, runId);
+  if (state.status !== "planning") throw new ForgeError("The plan is already accepted; use `forge plan amend` to add tasks.");
+  const tasks = Array.isArray(raw) ? raw : raw?.tasks;
+  if (!Array.isArray(tasks) || !tasks.length || tasks.some((t) => !t || typeof t !== "object" || !t.id)) {
+    throw new ForgeError("Expected a non-empty JSON array of task objects, each with an `id`.");
+  }
+  const file = planPath(root, runId);
+  if (!fs.existsSync(file)) throw new ForgeError(`Write ${path.relative(root, file)} first (goal, context, acceptance and "tasks": []), then append tasks.`);
+  const plan = readJson(file);
+  plan.tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+  const have = new Set(plan.tasks.map((t) => t.id));
+  const dup = tasks.filter((t) => have.has(t.id)).map((t) => t.id);
+  if (dup.length) throw new ForgeError(`Task id(s) already in the plan: ${dup.join(", ")}. Edit them in the plan file instead.`);
+  plan.tasks.push(...tasks);
+  writeJson(file, plan);
+  return { added: tasks.map((t) => t.id), total: plan.tasks.length };
+}
+
 /** Extra validation context a run carries: its work item and (address mode) its PR threads. */
 export function runValidationContext(root, runId) {
   const dir = runDir(root, runId);

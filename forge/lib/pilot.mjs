@@ -129,7 +129,9 @@ function planning(root, runId, cfg, state, F, notes) {
     const ctx = plannerContext(root, runId, state, cfg);
     return planner(
       `Plan Forge run \`${runId}\`. Goal: ${state.goal}\n${ctx ? `${ctx}\n` : ""}` +
-        `Write the plan JSON to \`${relPlan}\` and make \`${F} plan validate ${runId}\` pass.`,
+        `Write the plan JSON to \`${relPlan}\` and make \`${F} plan validate ${runId}\` pass. ` +
+        `For more than 8 tasks, write the file with \`"tasks": []\` first and add tasks in batches of at most 8 with ` +
+        `\`${F} plan append ${runId}\` (JSON array on stdin) — a single very long output gets cut off.`,
     );
   }
   const v = R.validateRunPlan(root, runId, cfg);
