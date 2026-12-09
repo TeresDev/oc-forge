@@ -2,6 +2,7 @@
 {
   "description": "Forge conflict resolver: proposes a merged version of each conflicted file after `forge sync` hits conflicts, keeping the intent of both sides, without touching the working tree. Use from the forge-sync skill.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 60,
   "color": "#F472B6",

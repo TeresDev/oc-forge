@@ -1,6 +1,6 @@
 <!--forge
 {
-  "name": "forge-verification",
+  "name": "verification",
   "description": "Use before saying work is done, fixed, passing or ready (before a commit, push, PR or final reply). Requires running the actual verification commands and reading their output, so claims are backed by evidence rather than expectation."
 }
 -->

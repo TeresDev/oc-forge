@@ -6,7 +6,7 @@ import path from "node:path";
 import { parseArgs } from "../forge/lib/args.mjs";
 import { FORGE_HOME } from "../forge/lib/config.mjs";
 import { findRepoRoot } from "../forge/lib/git.mjs";
-import { doctor, install, parseTemplate, readManifest, reconfigureModels, renderAgent, renderCommand, renderSkill, uninstall } from "../forge/lib/install.mjs";
+import { doctor, install, parseTemplate, readManifest, reconfigureModels, renderAgent, renderCommand, renderGuide, renderSkill, uninstall } from "../forge/lib/install.mjs";
 import { ForgeError } from "../forge/lib/util.mjs";
 
 const HELP = `oc-forge — Forge for OpenCode
@@ -133,6 +133,10 @@ function renderCheck() {
     }
     for (const f of fs.readdirSync(path.join(tdir, "commands"))) {
       renderCommand(parseTemplate(fs.readFileSync(path.join(tdir, "commands", f), "utf8"), f), { target, vars, partials });
+      n++;
+    }
+    for (const f of fs.readdirSync(path.join(tdir, "guides"))) {
+      renderGuide(path.join(tdir, "guides", f), vars);
       n++;
     }
     for (const name of fs.readdirSync(path.join(tdir, "skills"))) {

@@ -18,6 +18,7 @@ import { describePr, detectCommands, shipCheck } from "../lib/ship.mjs";
 import { analyzeCi, initCi } from "../lib/ci.mjs";
 import { depsPlan, scanDeps } from "../lib/deps.mjs";
 import { releaseNotes } from "../lib/notes.mjs";
+import { forgeInvocation } from "../lib/paths.mjs";
 import { ForgeError, getPath, readJson } from "../lib/util.mjs";
 
 const HELP = `forge — Forge for OpenCode runtime
@@ -87,6 +88,7 @@ BRANCH SYNC
 
 CONFIG
   forge config show | get <key> | path
+  forge guide [debugging|tdd|verification]   Forge's working guides (for Forge's agents; list them with no name)
   forge doctor
   forge models [--model provider/model] [--planner provider/model|inherit]   re-render agents
 
@@ -111,6 +113,18 @@ async function main(argv) {
   const root = projectRoot(flags);
   const cfg = loadConfig(root);
   const json = Boolean(flags.json);
+
+  if (group === "guide") {
+    const { parseTemplate, renderGuide } = await import("../lib/install.mjs");
+    const dir = path.join(FORGE_HOME, "templates", "guides");
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
+    if (!cmd) {
+      return out(files.map((f) => `${f.slice(0, -3)} — ${parseTemplate(fs.readFileSync(path.join(dir, f), "utf8"), f).meta.description}`).join("\n"));
+    }
+    const want = `${cmd.replace(/^forge-/, "")}.md`;
+    if (!files.includes(want)) throw new ForgeError(`Unknown guide "${cmd}". Guides: ${files.map((f) => f.slice(0, -3)).join(", ")}.`);
+    return out(renderGuide(path.join(dir, want), { FORGE: forgeInvocation(root) }).trimEnd());
+  }
 
   if (group === "sync") {
     if (flags.propose) return out(syncPropose(root));

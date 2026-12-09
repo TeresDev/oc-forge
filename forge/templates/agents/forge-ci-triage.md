@@ -2,6 +2,7 @@
 {
   "description": "Forge CI triage: collects a failed Azure DevOps pipeline run's logs through the pipelines tools, runs Forge's deterministic analysis and reports whether the failure is a code problem (build/test/lint) or infrastructure/flaky. Use via the Forge orchestrator or /forge-ci.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 60,
   "color": "#FB923C",

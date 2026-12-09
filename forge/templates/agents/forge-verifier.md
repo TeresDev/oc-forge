@@ -2,6 +2,7 @@
 {
   "description": "Forge verifier: runs a task's acceptance checks through the Forge CLI, judges any review-type criteria strictly from the diff, and records the verdict. Never edits code. Use only via the Forge orchestrator.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 40,
   "color": "#22C55E",

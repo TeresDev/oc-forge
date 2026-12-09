@@ -113,7 +113,8 @@ test("OpenCode spawns Forge subagents on the Luna model; planner uses its own mo
 
     // 3. Planner on its own model.
     gw.log.length = 0;
-    const plan = await runOpencode(dir, env, ["run", "--agent", "forge-planner", "--format", "json", "Plan something"]);
+    // The planner is not a Tab agent; /forge-plan runs it in the session (subtask: false).
+    const plan = await runOpencode(dir, env, ["run", "--command", "forge-plan", "--format", "json", "Plan something"]);
     const plannerReqs = gw.log.filter((l) => l.agent === "Forge planner");
     assert.ok(plannerReqs.length >= 2, `planner ran (stderr: ${plan.err.slice(-2000)})`);
     assert.ok(plannerReqs.every((l) => l.model === "planner-x"), "planner uses its configured model");
@@ -123,7 +124,7 @@ test("OpenCode spawns Forge subagents on the Luna model; planner uses its own mo
     const models = spawnSync(process.execPath, [path.join(dir, ".opencode/forge/bin/forge.mjs"), "models", "--planner", "inherit"], { cwd: dir, env: { ...env, PWD: dir }, encoding: "utf8" });
     assert.equal(models.status, 0, models.stderr);
     gw.log.length = 0;
-    await runOpencode(dir, env, ["run", "--agent", "forge-planner", "--model", "gateway/gpt-6-luna", "--format", "json", "Plan again"]);
+    await runOpencode(dir, env, ["run", "--command", "forge-plan", "--model", "gateway/gpt-6-luna", "--format", "json", "Plan again"]);
     const inherited = gw.log.filter((l) => l.agent === "Forge planner");
     assert.ok(inherited.length >= 1 && inherited.every((l) => l.model === "gpt-6-luna"), `planner follows the chosen model: ${JSON.stringify(inherited.map((l) => l.model))}`);
   } finally {

@@ -1,7 +1,7 @@
 <!--forge
 {
   "description": "Forge ship (/forge-pr): gets a finished feature branch ready and raises it — syncs with main/master, runs build/test/lint and a secret scan, pushes, creates (or updates) the Azure DevOps PR with a generated description and linked work items, then runs the Forge review on it.",
-  "mode": "all",
+  "mode": "subagent",
   "model": "worker",
   "steps": 150,
   "color": "#34D399",

@@ -1,7 +1,7 @@
 <!--forge
 {
   "description": "Forge address-review: works through the open comment threads of an Azure DevOps PR — plans one small fix per actionable comment, builds and verifies them on the PR branch, pushes, and replies on every thread (resolving the fixed ones).",
-  "mode": "all",
+  "mode": "subagent",
   "model": "worker",
   "color": "#60A5FA",
   "permission": {

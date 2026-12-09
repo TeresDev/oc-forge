@@ -1,6 +1,6 @@
 <!--forge
 {
-  "name": "forge-debugging",
+  "name": "debugging",
   "description": "Use when a test, build, check or behaviour keeps failing and the cause is not obvious — especially after one or two fixes did not work. A systematic root-cause procedure: reproduce, isolate, form one hypothesis, test it, then fix the cause (not the symptom)."
 }
 -->

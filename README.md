@@ -1,7 +1,7 @@
 # Forge for OpenCode
 
 Forge turns an idea into **verified, committed, reviewed code** inside [OpenCode](https://opencode.ai), and reviews
-**Azure DevOps pull requests** with three independent reviewers whose findings are ranked **P1…P4** and posted as PR comments.
+**Azure DevOps pull requests** with independent parallel reviewers (standards, app consistency, errors/vulnerabilities, test coverage, migrations) whose findings are ranked **P1…P4** and posted as PR comments.
 
 It is the OpenCode edition of Forge. The original Forge's plan → build → verify → integrate loop, verifiable acceptance criteria,
 tripwires and run reports are kept. Temporal, LiteLLM and the dashboard are replaced by OpenCode's own agents, subagents,
@@ -55,6 +55,17 @@ npx github:TeresDev/oc-forge uninstall           # removes everything it added; 
 Restart OpenCode after installing. `--global` installs into `~/.config/opencode/` for every repository instead. Try
 it per project first: a project install only affects that one repository.
 
+### What changes in OpenCode
+
+* **Tab cycle:** one new agent, `forge`, the orchestrator. Your default agent stays the default.
+* **`@` menu:** `forge-planner`, `forge-reviewer`, `forge-address`, `forge-shipper` and `forge-docs`. Forge's internal
+  workers (builder, verifier, integrator, critic, review lenses, …) are hidden; Forge launches them by name.
+* **Slash commands:** 15 `/forge*` commands. Each runs its agent in your current session.
+* **Skills your own agents can use:** `forge-sync` and `forge-memory`. Forge's working guides (debugging, TDD,
+  verification) are not skills, so they don't change how your other agents work.
+* **Nothing runs in the background:** no plugins or hooks. Forge only acts when you run a `/forge*` command, use the
+  `forge` agent, or ask to sync your branch.
+
 ### It won't break your existing OpenCode setup
 
 * **It only adds files.** Forge's agents, commands and skills (all named `forge*`) plus its runtime folder
@@ -85,13 +96,15 @@ it per project first: a project install only affects that one repository.
 
 | Agent | Model |
 |---|---|
-| `forge` (orchestrator), `forge-builder`, `forge-verifier`, `forge-integrator`, `forge-reviewer`, the three `forge-review-*` lenses | **worker model** — default `auto:luna` |
+| every Forge agent except the planner (orchestrator, builder, verifier, integrator, reviewer and `forge-review-*` lenses, address, shipper, docs, critic, CI triage, conflict resolver) | **worker model** — default `auto:luna` |
 | `forge-planner` | **planner model** — default `inherit` |
 
 * `auto:luna` runs `opencode models` at install time and pins the first model whose id contains `luna`, preferring
   GPT-6 ids (e.g. `gateway/gpt-6-luna`). Override with `--model <provider/model>`.
-* `inherit` means the planner has no pinned model. Pick it in the TUI with `/models` (the planner is a selectable agent),
-  or pass `--model` to `opencode run`. Pin one instead with `--planner <provider/model>`.
+* `inherit` means the planner has no pinned model. `/forge-plan` then uses whatever model you have selected
+  (`/models` in the TUI, `--model` with `opencode run`). Inside `/forge` the planner runs as a subagent of the
+  orchestrator, so it uses the orchestrator's model, Luna. To always plan with a specific (stronger) model, pin
+  it with `--planner <provider/model>`.
 * Change either later without reinstalling:
   ```bash
   node .opencode/forge/bin/forge.mjs models --planner anthropic/claude-opus-5-5
@@ -116,7 +129,7 @@ it per project first: a project install only affects that one repository.
 | `/forge-plan <idea>` | Plan only, with the planner (its own model). Ends with `PLAN VALID` and a run id |
 | `/forge-build [runId]` | Accept and build a planned run (default: the current run) |
 | `/forge-resume [runId]` | Requeue tasks a crashed session left in flight, then continue |
-| `/forge-review <PR id or URL>` | Standalone three-lens review of an Azure DevOps PR, posted as comments |
+| `/forge-review <PR id or URL>` | Standalone multi-lens review of an Azure DevOps PR, posted as comments |
 | `/forge-status [runId]` | Show run status |
 | `/forge-sync [--base <branch>]` | Bring your feature branch up to date with main/master before you commit, push or open a PR (see below) |
 
@@ -210,9 +223,12 @@ which are built, verified and re-reviewed once (`review.maxFixRounds`).
 * **`forge-conflict-resolver`** is used by `forge-sync` on merge conflicts. It proposes a merged file per conflict
   under `.forge/sync/proposals/`. You approve each one, then `forge sync --accept` applies it (it refuses proposals
   that still contain conflict markers) and `--continue` finishes.
-* **Skills** usable by any OpenCode agent: `forge-sync`, `forge-memory`, `forge-debugging` (systematic root-cause
-  procedure, used by builders after repeated failures), `forge-tdd` and `forge-verification` (evidence before
-  claiming done). The last three are written in the spirit of obra/superpowers' skills; the text is original.
+* **Skills** registered with OpenCode (usable by any agent, including yours): `forge-sync` (sync your branch with
+  main when you ask) and `forge-memory` (answer from the Obsidian vault, read-only).
+* **Guides used only by Forge's agents:** `debugging` (systematic root-cause procedure, used by builders after
+  repeated failures), `tdd` and `verification` (evidence before claiming done). They are not OpenCode skills, so your
+  own agents never see them; Forge's agents read them with `forge guide <name>`. The text is original, written in the
+  spirit of obra/superpowers' skills.
 
 ## Configuration
 
@@ -236,7 +252,7 @@ The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible
 
 * the orchestrator spawns Forge subagents through OpenCode's own `task` tool;
 * every non-planner agent's requests go to the Luna model, while the planner uses its own;
-* the whole pipeline (plan → build → verify → commit → integrate → three parallel reviewers → rank → finish) runs with no permission refusals;
+* the whole pipeline (plan → build → verify → commit → integrate → parallel reviewers → rank → finish) runs with no permission refusals;
 * `/forge-review 42` posts correctly anchored comments and a summary through the MCP tools;
 * builders' `git commit` is denied;
 * `/forge-sync` makes OpenCode's default agent load the `forge-sync` skill and sync a dirty feature branch with an updated main;

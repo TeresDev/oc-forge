@@ -40,7 +40,7 @@ export function parseTemplate(text, file = "template") {
   return { meta, body: text.slice(m[0].length) };
 }
 
-function loadPartials(templatesDir) {
+export function loadPartials(templatesDir) {
   const dir = path.join(templatesDir, "partials");
   const out = {};
   if (!fs.existsSync(dir)) return out;
@@ -103,6 +103,15 @@ export function renderAgent(tpl, { target, vars, partials, models }) {
   if (meta.permission) fm.push(...permissionYaml(meta.permission, target, vars, partials));
   fm.push("---");
   return `${fm.join("\n")}\n${substitute(body, vars, partials).trim()}\n`;
+}
+
+/**
+ * Forge-only guides (debugging, TDD, verification). Unlike skills they are not registered with OpenCode, so only
+ * Forge's agents — which are told to run `forge guide <name>` — ever see them; your own agents are unaffected.
+ */
+export function renderGuide(file, vars) {
+  const tpl = parseTemplate(fs.readFileSync(file, "utf8"), file);
+  return `${substitute(tpl.body, vars, loadPartials(path.dirname(path.dirname(file)))).trim()}\n`;
 }
 
 /** Skills use the Agent Skills SKILL.md format, identical for OpenCode v1 and v2. */

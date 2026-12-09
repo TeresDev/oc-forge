@@ -1,6 +1,6 @@
 <!--forge
 {
-  "name": "forge-tdd",
+  "name": "tdd",
   "description": "Use when implementing or changing behaviour that can be tested — a new function, endpoint, rule, bug fix or edge case. Test-first: write the smallest failing test, see it fail for the right reason, make it pass with the simplest code, then tidy."
 }
 -->

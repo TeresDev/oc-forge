@@ -32,7 +32,8 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   const oc = path.join(dir, ".opencode");
   assert.equal(m.models.default, "gateway/gpt-6-luna");
   assert.equal(m.models.planner, "inherit");
-  assert.equal(m.files.length, 37);
+  assert.equal(m.files.length, 34);
+  assert.deepEqual(m.files.filter((f) => f.startsWith("skills/")), ["skills/forge-memory/SKILL.md", "skills/forge-sync/SKILL.md"], "only the two general-purpose skills are registered with OpenCode");
   assert.ok(fs.existsSync(path.join(oc, "forge/bin/forge.mjs")), "runtime copied");
   assert.ok(fs.existsSync(path.join(oc, "forge/templates/agents/forge.md")), "templates copied for re-rendering");
 
@@ -49,7 +50,16 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
 
   const planner = read(path.join(oc, "agents/forge-planner.md"));
   assert.doesNotMatch(planner, /\nmodel:/, "inherit → no pinned model");
-  assert.match(planner, /\nmode: all\n/);
+  assert.match(planner, /\nmode: subagent\n/);
+  assert.doesNotMatch(planner, /\nhidden: true\n/, "reachable with @ and /forge-plan");
+  // Only the orchestrator is in the Tab cycle; internal workers are hidden from @ (Forge still launches them by name).
+  const modes = Object.fromEntries(m.files.filter((f) => f.startsWith("agents/")).map((f) => [f.slice(7, -3), read(path.join(oc, f)).match(/\nmode: (\w+)/)[1]]));
+  assert.deepEqual(Object.entries(modes).filter(([, mode]) => mode !== "subagent"), [["forge", "primary"]]);
+  for (const w of ["forge-builder", "forge-verifier", "forge-integrator", "forge-review-risk"]) assert.match(read(path.join(oc, `agents/${w}.md`)), /\nhidden: true\n/);
+  for (const v of ["forge-planner", "forge-reviewer", "forge-address", "forge-shipper", "forge-docs"]) assert.doesNotMatch(read(path.join(oc, `agents/${v}.md`)), /\nhidden: true\n/);
+  assert.match(builder, /forge\.mjs guide debugging/);
+  const g = spawnSync(process.execPath, [path.join(oc, "forge/bin/forge.mjs"), "guide", "tdd"], { cwd: dir, encoding: "utf8" });
+  assert.match(g.stdout, /^# Test-first/);
 
   const orchestrator = read(path.join(oc, "agents/forge.md"));
   assert.match(orchestrator, /\nmode: primary\n/);
@@ -115,7 +125,7 @@ test("install refuses to shadow a file of yours; --force backs it up and uninsta
   const m = install({ dir, target: "v1", model: "gw/luna", force: true });
   assert.deepEqual(m.plan.replace, ["agents/forge.md"]);
   const u = uninstall({ dir });
-  assert.equal(u.removed.length, 37);
+  assert.equal(u.removed.length, 34);
   assert.deepEqual(u.restored, ["agents/forge.md"]);
   assert.equal(read(mine), "---\ndescription: mine\n---\nmine", "your file is back");
   assert.ok(fs.existsSync(path.join(dir, ".opencode/agents/other.md")));
@@ -127,8 +137,8 @@ test("install refuses to shadow a file of yours; --force backs it up and uninsta
 test("clashes anywhere OpenCode looks (opencode.json, .claude/skills, global config) stop the install before anything is written", () => {
   const dir = makeRepo();
   fs.writeFileSync(path.join(dir, "opencode.json"), '{\n  // mine\n  "agent": { "forge-docs": { "description": "my docs agent" } },\n}\n');
-  fs.mkdirSync(path.join(dir, ".claude/skills/forge-tdd"), { recursive: true });
-  fs.writeFileSync(path.join(dir, ".claude/skills/forge-tdd/SKILL.md"), "---\nname: forge-tdd\ndescription: mine\n---\n");
+  fs.mkdirSync(path.join(dir, ".claude/skills/forge-sync"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude/skills/forge-sync/SKILL.md"), "---\nname: forge-sync\ndescription: mine\n---\n");
   const globalCmd = path.join(process.env.XDG_CONFIG_HOME, "opencode/commands/forge-pr.md");
   fs.mkdirSync(path.dirname(globalCmd), { recursive: true });
   fs.writeFileSync(globalCmd, "---\ndescription: my pr command\n---\n");
@@ -142,7 +152,7 @@ test("clashes anywhere OpenCode looks (opencode.json, .claude/skills, global con
     })();
     assert.match(err, /Nothing was installed/);
     assert.match(err, /agent "forge-docs": .*opencode\.json \(agent\."forge-docs"\)/);
-    assert.match(err, /skill "forge-tdd": .*\.claude\/skills\/forge-tdd\/SKILL\.md/);
+    assert.match(err, /skill "forge-sync": .*\.claude\/skills\/forge-sync\/SKILL\.md/);
     assert.match(err, /command "forge-pr": .*commands\/forge-pr\.md/);
     assert.ok(!fs.existsSync(path.join(dir, ".opencode")), "no .opencode folder created");
     // --force never overrides definitions outside Forge's own paths.
@@ -151,7 +161,7 @@ test("clashes anywhere OpenCode looks (opencode.json, .claude/skills, global con
     const d = install({ dir, target: "v1", model: "gw/luna", dryRun: true });
     assert.equal(d.dryRun, true);
     assert.equal(d.plan.clashes.length, 3);
-    assert.equal(d.plan.create.length, 37);
+    assert.equal(d.plan.create.length, 34);
     assert.ok(!fs.existsSync(path.join(dir, ".opencode")));
   } finally {
     fs.rmSync(path.dirname(globalCmd), { recursive: true, force: true });

@@ -1,7 +1,7 @@
 <!--forge
 {
   "description": "Forge planner: studies the repository and decomposes an idea into a validated JSON plan of tiny, single-purpose tasks with machine-checkable acceptance criteria. Model is configurable separately from the other Forge agents.",
-  "mode": "all",
+  "mode": "subagent",
   "model": "planner",
   "steps": 80,
   "color": "#A78BFA",

@@ -2,6 +2,7 @@
 {
   "description": "Forge review lens: code quality and design judged against the team's coding standards. Submits findings to a Forge review. Use only via the Forge reviewer.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 60,
   "color": "#818CF8",

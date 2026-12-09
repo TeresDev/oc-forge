@@ -2,6 +2,7 @@
 {
   "description": "Forge review lens: new or changed behaviour that no test exercises, and tests that would not catch a regression. Submits findings to a Forge review. Use only via the Forge reviewer.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 60,
   "color": "#FBBF24",

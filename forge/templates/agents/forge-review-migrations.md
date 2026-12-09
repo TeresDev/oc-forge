@@ -2,6 +2,7 @@
 {
   "description": "Forge review lens: database migration safety — data loss, locking, rollback and deploy ordering. Runs only when a change touches migrations or SQL. Use only via the Forge reviewer.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 60,
   "color": "#C084FC",

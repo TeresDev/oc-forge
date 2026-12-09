@@ -2,6 +2,7 @@
 {
   "description": "Forge integrator: commits verified tasks, runs the run-level acceptance checks, pushes, and finds or (when configured) creates the Azure DevOps pull request — linking the run's work item. Use only via Forge orchestrators.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 50,
   "color": "#14B8A6",

@@ -2,6 +2,7 @@
 {
   "description": "Forge review lens: errors, endpoint failures, vulnerabilities and regressions introduced by a change. Submits findings to a Forge review. Use only via the Forge reviewer.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 70,
   "color": "#EF4444",

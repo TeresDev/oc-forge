@@ -2,6 +2,7 @@
 {
   "description": "Forge review lens: code quality and design consistency with the existing application's architecture and patterns. Submits findings to a Forge review. Use only via the Forge reviewer.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 60,
   "color": "#2DD4BF",

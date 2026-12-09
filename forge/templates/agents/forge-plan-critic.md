@@ -2,6 +2,7 @@
 {
   "description": "Forge plan critic: adversarially checks a validated plan before it is accepted — would its checks really catch a wrong implementation, does it cover the whole goal, are the tasks small and unambiguous? Records an approve/revise verdict. Use only via Forge orchestrators.",
   "mode": "subagent",
+  "hidden": true,
   "model": "worker",
   "steps": 40,
   "color": "#E879F9",

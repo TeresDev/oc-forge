@@ -1,7 +1,7 @@
 <!--forge
 {
   "description": "Forge docs: writes release notes from git history and Azure Boards work items, and updates Azure DevOps wiki pages from a Forge run or a set of changes. Saves copies to the team's Obsidian vault.",
-  "mode": "all",
+  "mode": "subagent",
   "model": "worker",
   "steps": 80,
   "color": "#A3E635",

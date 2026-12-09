@@ -1,5 +1,5 @@
 ## Review procedure
-Three independent reviewer subagents each look at the change through one lens. Forge's CLI merges
+Independent reviewer subagents each look at the change through one lens. Forge's CLI merges
 duplicates, ranks every finding P1…P4 (P1 = must fix before merge) and gives you the exact Azure DevOps
 payloads to post. You coordinate — you do not review the code yourself and you never rewrite findings.
 
@@ -15,9 +15,10 @@ payloads to post. You coordinate — you do not review the code yourself and you
 3. **Prepare.** `{{FORGE}} review prepare <reviewId>` — writes the diff and context and prints a `lenses`
    object with one `{agent, prompt}` per reviewer. If it fails because the branches cannot be fetched,
    stop and report the error.
-4. **Run the three reviewers in parallel.** {{SUBAGENT_HOWTO}}
-   Launch `forge-review-standards`, `forge-review-consistency` and `forge-review-risk`, each with exactly
-   the `prompt` string from step 3 for its lens. Do not add your own opinions to the prompts.
+4. **Run every reviewer in `lenses`, in parallel.** {{SUBAGENT_HOWTO}}
+   Launch one subagent per entry in `lenses` (usually `forge-review-standards`, `forge-review-consistency`,
+   `forge-review-risk` and `forge-review-tests`, plus `forge-review-migrations` when migrations changed), using
+   that entry's `agent` and exactly its `prompt` string. Do not add your own opinions to the prompts.
 5. **Check they all submitted.** `{{FORGE}} review show <reviewId> --json` → every entry in `lenses` must be
    `"submitted"`. Relaunch any reviewer that did not submit, once. If it fails again, continue with
    `--allow-missing` in step 7 and mention it.
