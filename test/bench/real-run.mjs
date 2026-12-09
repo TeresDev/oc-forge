@@ -23,10 +23,12 @@ const FORGE_SRC = path.resolve(args.forge ?? REPO);
 const BIN = args.opencode ?? process.env.OPENCODE_BIN ?? "opencode";
 const LABEL = args.label ?? path.basename(FORGE_SRC);
 const OUT = path.resolve(args.out ?? fs.mkdtempSync(path.join(os.tmpdir(), "forge-bench-")));
-const IDEA =
+const DEFAULT_IDEA =
   "Add an applyDiscount(total, percent) function to src/cart.js that returns the total reduced by percent, rounded to " +
   "2 decimals, and throws a RangeError when percent is below 0 or above 100. Export it next to cartTotal and add " +
   "node:test tests for a normal discount, 0%, 100% and both invalid cases in test/discount.test.js.";
+// --project <git repo> runs on your own (committed) project instead of the sample shop; --idea-file <file> for the idea.
+const IDEA = args["idea-file"] ? fs.readFileSync(path.resolve(args["idea-file"]), "utf8").trim() : (args.idea ?? DEFAULT_IDEA);
 
 const key = args["key-file"] ? fs.readFileSync(path.resolve(args["key-file"]), "utf8").trim() : process.env.ANTHROPIC_API_KEY;
 if ([MODEL, PLANNER].some((m) => m.startsWith("anthropic/")) && !key) {
@@ -40,26 +42,32 @@ const sh = (cwd, cmd, a, env) => {
   return r.stdout;
 };
 
-// ---- sample project
+// ---- project: the sample shop, or a copy of --project
 const work = path.join(OUT, "project");
-fs.mkdirSync(path.join(work, "src"), { recursive: true });
-fs.mkdirSync(path.join(work, "test"), { recursive: true });
-const files = {
-  "package.json": JSON.stringify({ name: "shop", version: "1.0.0", type: "commonjs", scripts: { test: "node --test" } }, null, 2) + "\n",
-  "src/cart.js":
-    "/** Sum of price * quantity over the cart lines, rounded to 2 decimals. */\nfunction cartTotal(lines) {\n  const total = lines.reduce((sum, l) => sum + l.price * l.quantity, 0);\n  return Math.round(total * 100) / 100;\n}\n\nmodule.exports = { cartTotal };\n",
-  "test/cart.test.js":
-    "const { test } = require('node:test');\nconst assert = require('node:assert/strict');\nconst { cartTotal } = require('../src/cart.js');\n\ntest('cartTotal sums lines', () => {\n  assert.equal(cartTotal([{ price: 2.5, quantity: 2 }, { price: 1, quantity: 3 }]), 8);\n});\n",
-  "AGENTS.md": "# Shop\nCommonJS, Node 20, tests with node:test (`npm test`). Functions get a short JSDoc comment.\n",
-  ".gitignore": "node_modules/\n",
-};
-for (const [f, c] of Object.entries(files)) fs.writeFileSync(path.join(work, f), c);
 const git = (...a) => sh(work, "git", ["-c", "user.email=bench@forge", "-c", "user.name=Forge Bench", ...a]);
-git("init", "-q", "-b", "main");
-git("config", "user.email", "bench@forge");
-git("config", "user.name", "Forge Bench");
-git("add", "-A");
-git("commit", "-qm", "shop");
+if (args.project) {
+  sh(OUT, "git", ["clone", "-q", path.resolve(args.project), work]);
+  git("config", "user.email", "bench@forge");
+  git("config", "user.name", "Forge Bench");
+} else {
+  fs.mkdirSync(path.join(work, "src"), { recursive: true });
+  fs.mkdirSync(path.join(work, "test"), { recursive: true });
+  const files = {
+    "package.json": JSON.stringify({ name: "shop", version: "1.0.0", type: "commonjs", scripts: { test: "node --test" } }, null, 2) + "\n",
+    "src/cart.js":
+      "/** Sum of price * quantity over the cart lines, rounded to 2 decimals. */\nfunction cartTotal(lines) {\n  const total = lines.reduce((sum, l) => sum + l.price * l.quantity, 0);\n  return Math.round(total * 100) / 100;\n}\n\nmodule.exports = { cartTotal };\n",
+    "test/cart.test.js":
+      "const { test } = require('node:test');\nconst assert = require('node:assert/strict');\nconst { cartTotal } = require('../src/cart.js');\n\ntest('cartTotal sums lines', () => {\n  assert.equal(cartTotal([{ price: 2.5, quantity: 2 }, { price: 1, quantity: 3 }]), 8);\n});\n",
+    "AGENTS.md": "# Shop\nCommonJS, Node 20, tests with node:test (`npm test`). Functions get a short JSDoc comment.\n",
+    ".gitignore": "node_modules/\n",
+  };
+  for (const [f, c] of Object.entries(files)) fs.writeFileSync(path.join(work, f), c);
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "bench@forge");
+  git("config", "user.name", "Forge Bench");
+  git("add", "-A");
+  git("commit", "-qm", "shop");
+}
 
 // ---- isolated OpenCode
 const env = { ...process.env, FORGE_MEMORY: "off", FORGE_OPENCODE_BIN: BIN, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", PWD: work };
@@ -84,7 +92,7 @@ const result = await new Promise((resolve) => {
   let err = "";
   child.stdout.on("data", (d) => (out += d));
   child.stderr.on("data", (d) => (err += d));
-  const timer = setTimeout(() => child.kill("SIGKILL"), Number(args.timeout ?? 45 * 60) * 1000);
+  const timer = setTimeout(() => child.kill("SIGKILL"), Number(args.timeout ?? 90 * 60) * 1000);
   child.on("close", (code) => {
     clearTimeout(timer);
     resolve({ code, out, err });
@@ -95,7 +103,7 @@ fs.writeFileSync(path.join(OUT, "opencode-stdout.jsonl"), result.out);
 fs.writeFileSync(path.join(OUT, "opencode-stderr.txt"), result.err);
 
 // ---- model calls and tokens across every session (orchestrator + all subagents), from OpenCode's own storage
-const calls = { total: 0, byAgent: {}, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: 0 };
+const calls = { total: 0, byAgent: {}, costByAgent: {}, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: 0 };
 const exp = spawnSync(BIN, ["session", "list", "--format", "json"], { cwd: work, env, encoding: "utf8" });
 let sessions = [];
 try {
@@ -136,6 +144,7 @@ while (queue.length) {
     calls.tokens.cacheRead += t.cache?.read ?? 0;
     calls.tokens.cacheWrite += t.cache?.write ?? 0;
     calls.cost += m.info.cost ?? 0;
+    calls.costByAgent[agent] = Math.round(((calls.costByAgent[agent] ?? 0) + (m.info.cost ?? 0)) * 10000) / 10000;
   }
 }
 calls.sessions = seen.size;

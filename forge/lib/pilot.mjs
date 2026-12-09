@@ -48,7 +48,16 @@ export async function advance(root, runId, cfg) {
   const notes = [];
   for (let guard = 0; guard < 60; guard++) {
     const state = R.loadState(root, runId);
-    const wrap = (r) => ({ runId, ...r, ...(notes.length ? { notes } : {}) });
+    const wrap = (r) => {
+      // Keep every note for the final summary, not just the ones from the last advance call.
+      if (notes.length) {
+        R.mutateState(root, runId, (s) => {
+          const kept = s.pilot?.notes ?? [];
+          s.pilot = { ...(s.pilot ?? {}), notes: [...kept, ...notes.filter((n) => !kept.includes(n))] };
+        });
+      }
+      return { runId, ...r, ...(notes.length ? { notes } : {}) };
+    };
     if (state.status === "planning") {
       const r = planning(root, runId, cfg, state, F, notes);
       if (r) return wrap(r);
@@ -361,7 +370,8 @@ function finish(root, runId, cfg, notes) {
     { write: true },
   );
   R.mutateState(root, runId, (s) => {
-    s.pilot = { ...(s.pilot ?? {}), report, memory, notes: [...(s.pilot?.notes ?? []), ...notes] };
+    const kept = s.pilot?.notes ?? [];
+    s.pilot = { ...(s.pilot ?? {}), report, memory, notes: [...kept, ...notes.filter((n) => !kept.includes(n))] };
   });
   return finished(root, runId, cfg, []);
 }
@@ -405,7 +415,7 @@ function finished(root, runId, cfg, notes) {
       ticketId: state.ticketId ?? null,
       report: state.pilot?.report ?? null,
       vaultNote: state.pilot?.memory?.note ?? null,
-      notes: [...(state.pilot?.notes ?? []), ...notes],
+      notes: [...new Set([...(state.pilot?.notes ?? []), ...notes])],
     },
     then:
       "The run is finished and this summary has everything you need — do not run any more commands or read any files. " +
