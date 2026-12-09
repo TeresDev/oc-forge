@@ -129,10 +129,16 @@ while (queue.length) {
   const id = queue.shift();
   if (seen.has(id)) continue;
   seen.add(id);
-  const e = spawnSync(BIN, ["export", id], { cwd: work, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  // Export to a file: OpenCode truncates large exports written to a pipe.
+  const tmp = path.join(OUT, `export-${id}.json`);
+  const fd = fs.openSync(tmp, "w");
+  spawnSync(BIN, ["export", id], { cwd: work, env, stdio: ["ignore", fd, "ignore"] });
+  fs.closeSync(fd);
+  const text = fs.readFileSync(tmp, "utf8");
+  fs.rmSync(tmp, { force: true });
   let data;
   try {
-    data = JSON.parse(e.stdout.slice(e.stdout.indexOf("{")));
+    data = JSON.parse(text.slice(text.indexOf("{")));
   } catch {
     continue;
   }
