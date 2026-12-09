@@ -189,36 +189,26 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
     const n = R.length;
     switch (req.agent) {
       case "Forge": {
-        const runId = n >= 1 ? find(R, /"runId": "([^"]+)"/) : null;
-        const steps = [
-          () => bash(`${F} run new --goal 'Add a greet helper'`),
-          () => task("forge-planner", `Plan Forge run \`${runId}\`. Idea: Add a greet helper. Write the plan JSON to \`.forge/runs/${runId}/plan.json\` and make \`${F} plan validate ${runId}\` pass.`),
-          () => bash(`${F} plan accept ${runId}`),
-          () => bash(`${F} task next ${runId} --start`),
-          () => task("forge-builder", lastJson(R).started[0].builderPrompt),
-          () => bash(`${F} task finish ${runId} T1`), // → needs-review (T1-AC2)
-          () => task("forge-verifier", `Verify Forge task T1 of run ${runId}`),
-          () => bash(`${F} task finish ${runId} T1`), // → done (verdict + commit)
-          () => bash(`${F} run verify ${runId}`), // integration.needed is false (no Azure DevOps remote): no integrator
-          () => bash(`${F} review init --run ${runId}`),
-          () => bash(`${F} review prepare ${find(R, /"reviewId": "([^"]+)"/)}`),
-          () => {
-            const lenses = lastJson(R).lenses;
-            return { toolCalls: Object.keys(lenses).map((l) => task(lenses[l].agent, lenses[l].prompt)) };
-          },
-          () => bash(`${F} review rank ${find(R, /"reviewId": "([^"]+)"/)}`),
-          () => bash(`${F} review to-tasks ${find(R, /"reviewId": "([^"]+)"/)}`),
-          () => bash(`${F} run finish ${runId}`),
-        ];
-        // The parallel review tasks (one per lens) return together: one step, several results.
-        const lensCount = (() => {
-          const prep = R.find((r) => r.includes('"lenses"'));
-          return prep ? Object.keys(JSON.parse(prep.slice(prep.indexOf("{"))).lenses).length : 1;
+        // The orchestrator's whole job is the advance loop: advance → launch what it says → advance → … → reply.
+        if (n === 0) return { toolCall: bash(`${F} advance --goal 'Add a greet helper'`) };
+        const runId = find(R, /"runId": "([^"]+)"/);
+        const last = (() => {
+          const r = R.at(-1);
+          try {
+            return JSON.parse(r.slice(r.indexOf("{")));
+          } catch {
+            return null;
+          }
         })();
-        const step = steps[n <= 11 ? n : n - (lensCount - 1)];
-        if (!step) return { text: `FORGE FINISHED after ${n} tool results` };
-        const r = step();
-        return r.name ? { toolCall: r } : r;
+        if (last?.launch) return { toolCalls: last.launch.map((l) => task(l.agent, l.prompt)) };
+        if (last?.done) return { text: `FORGE FINISHED after ${n} tool results: ${JSON.stringify(last.summary).slice(0, 300)}` };
+        if (last?.stop) return { text: `FORGE STOPPED: ${last.reason}` };
+        return { toolCall: bash(`${F} advance ${runId}`) };
+      }
+      case "Forge plan critic": {
+        const id = req.prompt.match(/run (\S+)$/)[1];
+        if (n === 0) return { toolCall: bash(`${F} plan critique ${id} <<'FORGE_JSON'\n{"verdict":"approve","issues":[]}\nFORGE_JSON`) };
+        return { text: "CRITIQUE: approve" };
       }
       case "Forge planner": {
         const runId = find([req.prompt], /Plan Forge run `([^`]+)`/);
@@ -285,9 +275,7 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
     // Every agent spoke, each on the right model.
     const agents = new Set(gw.log.map((l) => l.agent));
     assert.ok(!gw.log.some((l) => l.agent === "Forge integrator"), "no integrator without an Azure DevOps remote");
-    const verifyOut = gw.log.filter((l) => l.agent === "Forge").at(-1).toolResults.find((r) => r.includes('"integration"'));
-    assert.match(verifyOut, /"needed": false/);
-    for (const a of ["Forge", "Forge planner", "Forge builder", "Forge verifier", "Forge standards reviewer", "Forge consistency reviewer", "Forge risk reviewer", "Forge test-coverage reviewer"]) {
+    for (const a of ["Forge", "Forge planner", "Forge plan critic", "Forge builder", "Forge verifier", "Forge standards reviewer", "Forge consistency reviewer", "Forge risk reviewer", "Forge test-coverage reviewer"]) {
       assert.ok(agents.has(a), `${a} ran`);
     }
     for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) {
@@ -304,8 +292,9 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
     assert.equal(state.status, "complete");
     assert.equal(state.tasks.T1.status, "done");
     const orch = gw.log.filter((l) => l.agent === "Forge").at(-1).toolResults;
-    assert.ok(orch.some((r) => /"status": "needs-review"/.test(r)), "finish handed the review criterion to the verifier");
-    assert.ok(orch.some((r) => /"status": "done"/.test(r) && /"commit": "[0-9a-f]{40}"/.test(r)), "finish committed the task");
+    assert.ok(orch.some((r) => /"phase": "verify"/.test(r)), "advance handed the review criterion to the verifier");
+    const orchCalls = gw.log.filter((l) => l.agent === "Forge").length;
+    assert.ok(orchCalls <= 13, `orchestrator made ${orchCalls} model calls`);
     const verify = JSON.parse(fs.readFileSync(path.join(dir, ".forge/runs", runs[0], "tasks/T1/verify-1.json"), "utf8"));
     assert.equal(verify.results.find((r) => r.id === "T1-AC1").reused, true, "builder's self-check reused, not run twice");
     assert.match(spawnSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf8" }).stdout, /^forge\(T1\): Create greet helper/);

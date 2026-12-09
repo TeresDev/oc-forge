@@ -64,7 +64,7 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   const orchestrator = read(path.join(oc, "agents/forge.md"));
   assert.match(orchestrator, /\nmode: primary\n/);
   assert.match(orchestrator, /Launch a subagent with the `task` tool/);
-  assert.match(orchestrator, /## Review procedure/);
+  assert.match(orchestrator, /node \.opencode\/forge\/bin\/forge\.mjs advance <runId>/);
   assert.match(orchestrator, /repo_pull_request_thread_write/);
   assert.match(orchestrator, /"forge-\*": allow/);
 

@@ -110,6 +110,7 @@ export function newRun(root, goal, opts = {}) {
     noBranch: Boolean(opts.noBranch),
     ...(opts.ticketId ? { ticketId: opts.ticketId } : {}),
     ...(opts.prId ? { prId: opts.prId } : {}),
+    ...(opts.context ? { context: String(opts.context).trim() } : {}),
   };
   fs.mkdirSync(runDir(root, runId), { recursive: true });
   saveState(root, state);
@@ -135,13 +136,13 @@ export function validateRunPlan(root, runId, cfg) {
  * Lock the plan in and prepare the repository: record the base commit, create the run branch,
  * initialise task state. Fails (with the validator's report) if the plan is invalid.
  */
-export function acceptPlan(root, runId, cfg, { allowDirty = false } = {}) {
+export function acceptPlan(root, runId, cfg, { allowDirty = false, acceptOpenCritique = false } = {}) {
   const state = loadState(root, runId);
   if (state.status !== "planning") throw new ForgeError(`Run ${runId} is already "${state.status}"; the plan was accepted earlier.`);
   const result = validateRunPlan(root, runId, cfg);
   if (result.errors.length) throw new ForgeError(formatValidation(result));
   const critique = latestCritique(root, runId);
-  if (critique && critique.verdict === "revise" && fs.statSync(planPath(root, runId)).mtimeMs <= Date.parse(critique.at)) {
+  if (critique && critique.verdict === "revise" && !acceptOpenCritique && fs.statSync(planPath(root, runId)).mtimeMs <= Date.parse(critique.at)) {
     throw new ForgeError(`The plan critic asked for revisions (${critique.issues.filter((i) => i.severity === "blocking").length} blocking issue(s)) and the plan has not changed since. Revise the plan, or record a new critique.`);
   }
 

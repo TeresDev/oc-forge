@@ -38,6 +38,8 @@ PLANS
   forge plan show [runId]
 
 TASKS
+  forge advance [runId] | --goal '<idea>' [--context '…']
+                                           run every deterministic step and print which agents to launch next
   forge task next [runId] [--start]        what to do next: build | commit | wait | complete | blocked
                                            (--start also starts the tasks it hands out and prints their briefs)
   forge task start <runId> <taskId>        mark building, write the builder brief, print it
@@ -116,6 +118,16 @@ async function main(argv) {
   const cfg = loadConfig(root);
   const json = Boolean(flags.json);
 
+  if (group === "advance") {
+    // `forge advance [runId]` or `forge advance --goal '<idea>' [--context '…']` (creates the run first).
+    const { advance } = await import("../lib/pilot.mjs");
+    let id = cmd;
+    if (!id && flags.goal) id = R.newRun(root, String(flags.goal), { context: str(flags.context) }).runId;
+    id = R.resolveRunId(root, id);
+    const r = await advance(root, id, cfg);
+    out(r);
+    return r.stop ? 1 : 0;
+  }
   if (group === "guide") {
     const { parseTemplate, renderGuide } = await import("../lib/install.mjs");
     const dir = path.join(FORGE_HOME, "templates", "guides");
@@ -149,6 +161,7 @@ async function main(argv) {
         noBranch: Boolean(flags["no-branch"]),
         ticketId: flags.ticket ? Number(flags.ticket) : undefined,
         prId: flags.pr ? Number(flags.pr) : undefined,
+        context: str(flags.context),
       });
       const rel = (p) => path.relative(root, p).split(path.sep).join("/");
       return out({ runId: r.runId, runDir: rel(r.runDir), planPath: rel(r.planPath), next: "Have forge-planner write the plan to planPath, then `forge plan accept`." });
