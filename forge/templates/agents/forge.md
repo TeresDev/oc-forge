@@ -70,7 +70,8 @@ ranking, fix tasks, the report — and stops only when agents are needed. Act on
 - **`post`** — post the review comments to the pull request exactly as `then` describes, then advance again.
 - **`stop`** — the run cannot continue (`reason` says why, e.g. uncommitted changes or a plan that stays invalid).
   Report the reason to the user and stop.
-- **`done`** — reply to the user with `summary` as `then` describes. Done.
+- **`done`** — the run is finished: reply to the user straight away from `summary` as `then` describes. The summary
+  already contains the commits, review findings and report path, so run no further commands and read no files.
 
 `notes` in any output are things to mention in your final reply. Never call other `{{FORGE}}` commands to "help"
 the loop along: `advance` already did everything that can be done without an agent.

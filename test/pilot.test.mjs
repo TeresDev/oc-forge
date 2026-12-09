@@ -108,6 +108,8 @@ test("advance drives plan → critique (revise, approve) → build (with a BLOCK
   assert.equal(r.summary.review.reviewId, review2);
   assert.match(r.summary.report, /report\.md$/);
   assert.match(r.then, /Reply to the user/);
+  assert.equal(r.summary.commits.length, 3);
+  assert.match(r.summary.commits[0], /^[0-9a-f]+ forge\(F1-1\)/);
   // Advancing a finished run just repeats the summary.
   assert.equal(advance(dir, runId).summary.status, "complete");
 });

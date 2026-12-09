@@ -5,6 +5,7 @@
 // advance → launch what it says (all at once) → advance → … → reply with the summary.
 import fs from "node:fs";
 import path from "node:path";
+import * as G from "./git.mjs";
 import * as M from "./memory.mjs";
 import { forgeInvocation, runDir } from "./paths.mjs";
 import { writeReport } from "./report.mjs";
@@ -392,6 +393,7 @@ function finished(root, runId, cfg, notes) {
     summary: {
       status: state.status,
       branch: state.branch,
+      commits: state.baseSha ? (G.git(root, ["log", "--format=%h %s", `${state.baseSha}..HEAD`], { allowFail: true }).stdout ?? "").trim().split("\n").filter(Boolean) : [],
       tasks: {
         done: tasks.filter(([, t]) => t.status === "done").length,
         total: tasks.length,
@@ -405,6 +407,9 @@ function finished(root, runId, cfg, notes) {
       vaultNote: state.pilot?.memory?.note ?? null,
       notes: [...(state.pilot?.notes ?? []), ...notes],
     },
-    then: "Reply to the user with this summary: status, branch, tasks done/total (and why any is blocked), run-level checks, the review verdict with every P1/P2 finding, the PR and work item if any, the report path, the vault note if any, and the notes.",
+    then:
+      "The run is finished and this summary has everything you need — do not run any more commands or read any files. " +
+      "Reply to the user now with: status, branch and commits, tasks done/total (and why any is blocked), run-level checks, " +
+      "the review verdict with every P1/P2 finding, the PR and work item if any, the report path, the vault note if any, and the notes.",
   };
 }
