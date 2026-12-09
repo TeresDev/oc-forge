@@ -40,7 +40,9 @@ permissions and model gateway.
 
 ## Install
 
-Requirements: Node ≥ 20, git, OpenCode 1.x (`opencode-ai`). V2 output is available too (see Assumptions).
+Requirements: Node ≥ 20, git, OpenCode (`opencode-ai`; tested on 1.19.6 and the 2026-11 dev build). Forge renders
+its agents in the format your OpenCode applies. It checks, with OpenCode itself, that the permission rules are
+enforced, and falls back to the other format (v1/v2) if they are not.
 You also need your API-gateway provider, with the GPT-6 Luna model, configured in OpenCode. For PR comments, OpenCode
 needs an Azure DevOps MCP server connected (for example Microsoft's `@azure-devops/mcp`).
 
@@ -147,7 +149,10 @@ Most of a run's time is model round trips, so Forge keeps them to a minimum:
 * **No double test runs.** The builder's self-check result is reused when the code hasn't changed since
   (`run.reuseSelfCheck`).
 * **Start-and-brief in one call.** `task next --start` starts the next task(s) and returns the builder prompts.
-* **Critic only where it pays.** Plans with fewer than 3 tasks skip the plan critic (`plan.critique`).
+* **No integrator unless there's something to deliver.** The orchestrator runs the run-level checks itself. The
+  integrator is launched only to push a PR branch or find/create the Azure DevOps pull request.
+* **The plan critic always runs** (`plan.critique: "always"`). It costs about 15–30 s per run and catches checks that
+  would pass on wrong code; `auto` skips it for plans under 3 tasks.
 * **Parallel reviewers.** The review lenses run at the same time. Builders can too (`run.maxParallelBuilders`);
   see the caveat in [CONFIG](docs/CONFIG.md).
 

@@ -25,7 +25,7 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 | `maxCriteriaPerTask` | 6 | Acceptance criteria per task |
 | `maxObjectiveLength` | 200 | Characters in a task objective (which must also be one sentence) |
 | `requireMachineCheck` | true | Each task needs ≥1 non-`review` check |
-| `critique` | `"auto"` | Plan critic: `auto` = only plans with ≥ `critiqueMinTasks` tasks, `always`, or `never` |
+| `critique` | `"always"` | Plan critic: `always`, `auto` (only plans with ≥ `critiqueMinTasks` tasks; saves ~15–30 s on tiny plans), or `never` |
 | `critiqueMinTasks` | 3 | Smallest plan the critic reviews in `auto` mode |
 | `maxCheckTimeoutSec` | 900 | Upper bound for any check's `timeoutSec` |
 | `vagueTerms` | properly, correctly, robust, … | Words rejected in acceptance descriptions |
