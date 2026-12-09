@@ -12,16 +12,22 @@ import { ForgeError } from "../forge/lib/util.mjs";
 const HELP = `oc-forge — Forge for OpenCode
 
   oc-forge install [--global | --dir <project>] [--model <provider/model>] [--planner <provider/model|inherit>]
-                   [--target auto|v1|v2] [--force]
-      Install Forge's agents, commands and runtime.
-      --model    model for every Forge agent except the planner (default: auto:luna → the first
-                 model in \`opencode models\` whose id contains "luna", i.e. GPT-6 Luna on your gateway)
-      --planner  planner model (default: inherit → pick it in the TUI with /models)
-      --target   OpenCode file format; auto detects from \`opencode --version\` (1.x → v1, 2.x → v2)
+                   [--target auto|v1|v2] [--dry-run] [--share] [--force] [--no-verify]
+      Install Forge's agents, commands, skills and runtime. Safe by design: it only adds forge* files, never edits
+      opencode.json/providers/MCP/other agents, refuses if a Forge name is already taken in your setup, and checks
+      the result with OpenCode itself — if anything of yours changed or OpenCode can't load, it rolls back.
+      --model     model for every Forge agent except the planner (default: auto:luna → the first
+                  model in \`opencode models\` whose id contains "luna", i.e. GPT-6 Luna on your gateway)
+      --planner   planner model (default: inherit → pick it in the TUI with /models)
+      --target    OpenCode file format; auto detects from \`opencode --version\` (1.x → v1, 2.x → v2)
+      --dry-run   show exactly what would be added/changed and any name clashes; write nothing
+      --share     don't add the generated files to .git/info/exclude (use when the team should commit .opencode/)
+      --force     back up and replace files of yours at Forge's exact paths (uninstall restores them)
+      --no-verify skip the before/after check with OpenCode (not recommended)
 
   oc-forge models [--global | --dir <project>] [--model …] [--planner …]   change models and re-render
   oc-forge doctor [--global | --dir <project>]                             check the installation
-  oc-forge uninstall [--global | --dir <project>]                          remove generated files
+  oc-forge uninstall [--global | --dir <project>]                          remove everything Forge added
   oc-forge render-check                                                    render every template (CI)`;
 
 function homeFor(flags) {
@@ -34,7 +40,7 @@ function homeFor(flags) {
 }
 
 function main(argv) {
-  const { _: pos, flags } = parseArgs(argv, { booleans: ["global", "force", "help"] });
+  const { _: pos, flags } = parseArgs(argv, { booleans: ["global", "force", "help", "dry-run", "share", "no-verify"] });
   const cmd = pos[0];
   const str = (v) => (typeof v === "string" && v ? v : undefined);
   switch (cmd) {
@@ -51,14 +57,12 @@ function main(argv) {
         model: str(flags.model),
         planner: str(flags.planner),
         force: Boolean(flags.force),
+        dryRun: Boolean(flags["dry-run"]),
+        share: Boolean(flags.share),
+        verify: !flags["no-verify"],
       });
-      console.log(`Forge ${m.version} installed (${m.scope}, OpenCode ${m.target}${m.opencodeVersion ? ` — detected ${m.opencodeVersion}` : ""}) in ${m.configRoot}`);
-      console.log(`  worker model (all agents except planner): ${m.models.default}`);
-      console.log(`  planner model: ${m.models.planner === "inherit" ? "inherit — choose it in the TUI with /models" : m.models.planner}`);
-      console.log(`  ${m.files.length} files: ${m.files.join(", ")}`);
-      console.log("\nRestart OpenCode, then use /forge <idea>, /forge-plan, /forge-build, /forge-review <PR>, /forge-status, /forge-sync\n(or just ask to “sync my branch with main” — the forge-sync skill handles it).");
-      if (m.scope === "project") console.log("Tip: commit .opencode/ so your team gets the same agents (Forge state lives in .forge/, which is git-excluded).");
-      return 0;
+      printInstall(m);
+      return m.dryRun && m.plan.clashes.length ? 1 : 0;
     }
     case "models": {
       const r = reconfigureModels({ home: homeFor(flags), model: str(flags.model), planner: str(flags.planner) });
@@ -75,7 +79,9 @@ function main(argv) {
     }
     case "uninstall": {
       const r = uninstall({ scope: flags.global ? "global" : "project", dir: flags.dir ? String(flags.dir) : findRepoRoot(process.cwd()) || process.cwd() });
-      console.log(`Removed ${r.removed.length} generated files.${r.configBackup ? ` Your forge.json was saved to ${r.configBackup}.` : ""}`);
+      console.log(`Removed ${r.removed.length} generated files and Forge's runtime.`);
+      if (r.restored.length) console.log(`Restored your own files that --force had replaced: ${r.restored.join(", ")}`);
+      if (r.configBackup) console.log(`Your Forge settings were saved to ${r.configBackup} (outside the project); a later install picks them up again.`);
       return 0;
     }
     case "render-check":
@@ -83,6 +89,32 @@ function main(argv) {
     default:
       throw new ForgeError(`Unknown command "${cmd}". Run \`oc-forge help\`.`);
   }
+}
+
+function printInstall(m) {
+  const p = m.plan;
+  const list = (label, items) => items.length && console.log(`  ${label} (${items.length}): ${items.join(", ")}`);
+  if (m.dryRun) console.log(`Dry run — nothing was written. Forge would install into ${m.configRoot} (${m.scope}, OpenCode ${m.target}${m.opencodeVersion ? ` — detected ${m.opencodeVersion}` : ""}):`);
+  else console.log(`Forge ${m.version} installed (${m.scope}, OpenCode ${m.target}${m.opencodeVersion ? ` — detected ${m.opencodeVersion}` : ""}) in ${m.configRoot}`);
+  list("new files", p.create);
+  list("updated Forge files", p.update);
+  if (p.unchanged.length) console.log(`  unchanged Forge files: ${p.unchanged.length}`);
+  list("YOUR files backed up to forge/backup/ and replaced (--force)", p.replace);
+  list("old Forge files removed", p.stale);
+  console.log(`  plus Forge's runtime in ${path.join(m.configRoot, "forge")}/`);
+  console.log("  not touched: opencode.json, providers, MCP servers, plugins, and every agent/command/skill that isn't Forge's");
+  if (m.exclude) console.log(`  kept out of git: ${m.exclude.lines.length === 1 ? m.exclude.lines[0] : `${m.exclude.lines.length} Forge paths`} added to ${m.exclude.file} (not .gitignore) — use --share to commit them instead`);
+  if (m.settingsRestoredFrom) console.log(`  your earlier Forge settings were restored from ${m.settingsRestoredFrom}`);
+  console.log(`  worker model (all agents except planner): ${m.models.default}`);
+  console.log(`  planner model: ${m.models.planner === "inherit" ? "inherit — choose it in the TUI with /models" : m.models.planner}`);
+  if (p.clashes.length) {
+    console.log("\nName clashes — a real install would stop here and change nothing:");
+    for (const c of p.clashes) console.log(`  - ${c.name}: ${c.where}`);
+  }
+  if (m.checked === "opencode") console.log(m.dryRun ? "\nOpenCode loads your current setup; the install would be re-checked with it and rolled back on any problem." : "\nChecked with OpenCode: your configuration still loads, Forge's agents/commands/skills are in effect, and nothing of yours changed.");
+  else if (m.checked === "opencode-not-found") console.log("\n! OpenCode wasn't found on PATH, so the result couldn't be checked with it. Run `opencode debug config` in the project to confirm it loads.");
+  else console.log("\n! The OpenCode check was skipped (--no-verify).");
+  if (!m.dryRun) console.log("\nRestart OpenCode, then use /forge <idea>, /forge-review <PR>, /forge-sync … Remove everything with `oc-forge uninstall`.");
 }
 
 /** Render every template for both targets; fails on unresolved placeholders or bad headers. */

@@ -45,16 +45,41 @@ You also need your API-gateway provider, with the GPT-6 Luna model, configured i
 needs an Azure DevOps MCP server connected (for example Microsoft's `@azure-devops/mcp`).
 
 ```bash
-# into the current repository (.opencode/), for the whole team — commit .opencode/ afterwards
-npx github:TeresDev/oc-forge install
-
-# or for your user (~/.config/opencode/), for every repository
-npx github:TeresDev/oc-forge install --global
-
-npx github:TeresDev/oc-forge doctor      # checks node, git, opencode, models, Azure DevOps MCP
+cd <your repo>
+npx github:TeresDev/oc-forge install --dry-run   # shows every file it would add, and any name clashes; writes nothing
+npx github:TeresDev/oc-forge install             # into this repository's .opencode/, local to you
+npx github:TeresDev/oc-forge doctor              # checks node, git, opencode, models, Azure DevOps MCP, and that OpenCode loads
+npx github:TeresDev/oc-forge uninstall           # removes everything it added; the repo is left exactly as before
 ```
 
-Restart OpenCode after installing.
+Restart OpenCode after installing. `--global` installs into `~/.config/opencode/` for every repository instead. Try
+it per project first: a project install only affects that one repository.
+
+### It won't break your existing OpenCode setup
+
+* **It only adds files.** Forge's agents, commands and skills (all named `forge*`) plus its runtime folder
+  (`.opencode/forge/`). It never edits `opencode.json`, providers, MCP servers, plugins, `AGENTS.md`, or anyone
+  else's agents, commands or skills.
+* **It never shadows yours.** Before writing, it asks OpenCode what it already loads (`opencode debug config`,
+  `opencode debug skill`) and scans the config folders, `opencode.json(c)`, `.claude/skills` and `.agents/skills`. If
+  any Forge name is already taken by something that isn't Forge's, it stops and lists the clashes, and nothing is
+  written. Settings-only entries such as `{"agent": {"forge-planner": {"model": "…"}}}` are fine.
+* **It checks the result with OpenCode and rolls back.** The install is one transaction. Afterwards it asks OpenCode
+  again. It puts every file back exactly as it was if any of these are true:
+  * the configuration no longer loads;
+  * a Forge definition isn't the one in effect;
+  * any of your own agents, commands, skills or settings changed.
+
+  Model changes (`forge models`) go through the same check. If OpenCode's config already fails to load before
+  installing, Forge refuses rather than adding to a setup it can't check.
+* **It stays out of git.** A project install lists its files in `.git/info/exclude`, never `.gitignore`. They don't
+  appear in `git status` and can't be committed to the team repo by accident. Pass `--share` if the team should commit
+  them.
+* **It uninstalls cleanly.** `uninstall` removes exactly the files it created, its exclude entries, and any folders it
+  created. It restores anything `--force` replaced. It keeps your Forge settings outside the project, in
+  `~/.local/state/oc-forge/`, and the next install picks them up.
+* **It writes to your Obsidian vault only under `Forge/`.** Set `memory.write: false` in `forge.json` for read-only
+  use.
 
 ### Models
 
@@ -72,7 +97,8 @@ Restart OpenCode after installing.
   node .opencode/forge/bin/forge.mjs models --planner anthropic/claude-opus-5-5
   node .opencode/forge/bin/forge.mjs models --model gateway/gpt-6-luna
   ```
-  Or override per agent in `opencode.json`: `{"agent": {"forge-planner": {"model": "provider/model"}}}`.
+  Or override per agent in `opencode.json`: `{"agent": {"forge-planner": {"model": "provider/model"}}}` (allowed by the
+  clash check, because it only changes settings).
 
 ## Use
 

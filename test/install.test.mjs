@@ -3,8 +3,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { install, reconfigureModels, resolveModel, uninstall } from "../forge/lib/install.mjs";
-import { makeRepo, REPO } from "./helpers.mjs";
+import { install, parseJsonc, reconfigureModels, resolveModel, settingsBackupFile, uninstall } from "../forge/lib/install.mjs";
+import { git, makeRepo, REPO, tmpDir } from "./helpers.mjs";
+
+// Keep these tests away from the real machine: global OpenCode config, home folder, state, and the real binary.
+const ISO = tmpDir("oc-forge-iso-");
+for (const [k, v] of Object.entries({ HOME: "home", XDG_CONFIG_HOME: "config", XDG_STATE_HOME: "state" })) {
+  process.env[k] = path.join(ISO, v);
+  fs.mkdirSync(process.env[k], { recursive: true });
+}
+process.env.FORGE_OPENCODE_BIN = "/nonexistent/opencode";
+const FAKE_OC = path.join(REPO, "test/fixtures/fake-opencode.mjs");
 
 const LISTING = ["openai/gpt-5.5", "gateway/gpt-6-luna-mini", "gateway/gpt-6-luna", "anthropic/claude-opus-5-5", "other/luna-lite"].join("\n");
 const read = (p) => fs.readFileSync(p, "utf8");
@@ -94,18 +103,131 @@ test("models can be changed after install; user config survives reinstall", () =
   assert.equal(after.models.planner, "anthropic/claude-opus-5-5", "chosen planner kept");
 });
 
-test("install refuses to overwrite agent files it did not create; uninstall removes only its own", () => {
+test("install refuses to shadow a file of yours; --force backs it up and uninstall restores it", () => {
   const dir = makeRepo();
-  fs.mkdirSync(path.join(dir, ".opencode/agents"), { recursive: true });
-  fs.writeFileSync(path.join(dir, ".opencode/agents/forge.md"), "---\ndescription: mine\n---\nmine");
-  assert.throws(() => install({ dir, target: "v1", model: "gw/luna" }), /was not created by oc-forge/);
+  const mine = path.join(dir, ".opencode/agents/forge.md");
+  fs.mkdirSync(path.dirname(mine), { recursive: true });
+  fs.writeFileSync(mine, "---\ndescription: mine\n---\nmine");
+  assert.throws(() => install({ dir, target: "v1", model: "gw/luna" }), /already used in your OpenCode setup[\s\S]*agent "forge"/);
+  assert.ok(!fs.existsSync(path.join(dir, ".opencode/forge")), "nothing installed");
+  assert.deepEqual(fs.readdirSync(path.join(dir, ".opencode/agents")), ["forge.md"]);
   fs.writeFileSync(path.join(dir, ".opencode/agents/other.md"), "keep me");
-  install({ dir, target: "v1", model: "gw/luna", force: true });
+  const m = install({ dir, target: "v1", model: "gw/luna", force: true });
+  assert.deepEqual(m.plan.replace, ["agents/forge.md"]);
   const u = uninstall({ dir });
   assert.equal(u.removed.length, 37);
+  assert.deepEqual(u.restored, ["agents/forge.md"]);
+  assert.equal(read(mine), "---\ndescription: mine\n---\nmine", "your file is back");
   assert.ok(fs.existsSync(path.join(dir, ".opencode/agents/other.md")));
   assert.ok(!fs.existsSync(path.join(dir, ".opencode/forge")));
-  assert.ok(fs.existsSync(path.join(dir, ".opencode/forge.json.bak")));
+  assert.equal(u.configBackup, settingsBackupFile(path.join(dir, ".opencode")), "settings kept outside the project");
+  assert.ok(fs.existsSync(u.configBackup));
+});
+
+test("clashes anywhere OpenCode looks (opencode.json, .claude/skills, global config) stop the install before anything is written", () => {
+  const dir = makeRepo();
+  fs.writeFileSync(path.join(dir, "opencode.json"), '{\n  // mine\n  "agent": { "forge-docs": { "description": "my docs agent" } },\n}\n');
+  fs.mkdirSync(path.join(dir, ".claude/skills/forge-tdd"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude/skills/forge-tdd/SKILL.md"), "---\nname: forge-tdd\ndescription: mine\n---\n");
+  const globalCmd = path.join(process.env.XDG_CONFIG_HOME, "opencode/commands/forge-pr.md");
+  fs.mkdirSync(path.dirname(globalCmd), { recursive: true });
+  fs.writeFileSync(globalCmd, "---\ndescription: my pr command\n---\n");
+  try {
+    const err = (() => {
+      try {
+        install({ dir, target: "v1", model: "gw/luna" });
+      } catch (e) {
+        return e.message;
+      }
+    })();
+    assert.match(err, /Nothing was installed/);
+    assert.match(err, /agent "forge-docs": .*opencode\.json \(agent\."forge-docs"\)/);
+    assert.match(err, /skill "forge-tdd": .*\.claude\/skills\/forge-tdd\/SKILL\.md/);
+    assert.match(err, /command "forge-pr": .*commands\/forge-pr\.md/);
+    assert.ok(!fs.existsSync(path.join(dir, ".opencode")), "no .opencode folder created");
+    // --force never overrides definitions outside Forge's own paths.
+    assert.throws(() => install({ dir, target: "v1", model: "gw/luna", force: true }), /Nothing was installed/);
+    // A dry run reports the same, writes nothing.
+    const d = install({ dir, target: "v1", model: "gw/luna", dryRun: true });
+    assert.equal(d.dryRun, true);
+    assert.equal(d.plan.clashes.length, 3);
+    assert.equal(d.plan.create.length, 37);
+    assert.ok(!fs.existsSync(path.join(dir, ".opencode")));
+  } finally {
+    fs.rmSync(path.dirname(globalCmd), { recursive: true, force: true });
+  }
+  // Settings-only entries for Forge's own agents (e.g. a model override) are customizations, not clashes.
+  const custom = makeRepo({ "opencode.json": '{"agent":{"forge-planner":{"model":"anthropic/claude-opus-5-5"}}}', "README.md": "x\n" });
+  assert.equal(install({ dir: custom, target: "v1", model: "gw/luna" }).plan.clashes.length, 0);
+  assert.deepEqual(parseJsonc('{"a": "x // not a comment", /* c */ "b": [1,],}'), { a: "x // not a comment", b: [1] });
+});
+
+test("project install stays out of git (.git/info/exclude), and uninstall leaves the project exactly as before", () => {
+  const dir = makeRepo();
+  const exclude = path.join(dir, ".git/info/exclude");
+  const before = read(exclude);
+  install({ dir, target: "v1", model: "gw/luna" });
+  assert.equal(git(dir, "status", "--porcelain"), "", "nothing to commit");
+  assert.match(read(exclude), /# >>> oc-forge[\s\S]*\n\/\.opencode\/\n# <<< oc-forge/);
+  install({ dir, target: "v1" }); // reinstall: one block, not two
+  assert.equal(read(exclude).split("# >>> oc-forge").length, 2);
+  uninstall({ dir });
+  assert.equal(read(exclude), before);
+  assert.ok(!fs.existsSync(path.join(dir, ".opencode")), ".opencode/ removed (Forge created it)");
+  // Settings come back on the next install.
+  const again = install({ dir, target: "v1" });
+  assert.equal(again.models.default, "gw/luna");
+  assert.ok(again.settingsRestoredFrom);
+
+  // An existing team .opencode/: only Forge's own paths are excluded; theirs stay tracked and untouched.
+  const team = makeRepo({ ".opencode/agents/team.md": "---\ndescription: team\n---\nx\n", "README.md": "x\n" });
+  install({ dir: team, target: "v1", model: "gw/luna" });
+  assert.equal(git(team, "status", "--porcelain"), "");
+  const block = read(path.join(team, ".git/info/exclude"));
+  assert.match(block, /\/\.opencode\/forge\/\n\/\.opencode\/agents\/forge-address\.md/);
+  assert.doesNotMatch(block, /\n\/\.opencode\/\n/);
+  fs.writeFileSync(path.join(team, ".opencode/agents/team.md"), "changed\n");
+  assert.match(git(team, "status", "--porcelain"), /team\.md/, "the team's files are still tracked");
+  uninstall({ dir: team });
+  assert.ok(fs.existsSync(path.join(team, ".opencode/agents/team.md")));
+
+  // --share: nothing excluded.
+  const shared = makeRepo();
+  install({ dir: shared, target: "v1", model: "gw/luna", share: true });
+  assert.doesNotMatch(read(path.join(shared, ".git/info/exclude")), /oc-forge/);
+});
+
+test("with OpenCode available: checks before and after, and rolls everything back if OpenCode stops loading", () => {
+  const dir = makeRepo({ "README.md": "x\n", ".opencode/agents/mine.md": "---\ndescription: mine\n---\nx\n", "opencode.json": '{"agent":{"helper":{"description":"h"}},"mcp":{"ado":{"type":"local"}}}' });
+  const exclude = path.join(dir, ".git/info/exclude");
+  const snapshot = () => JSON.stringify([fs.readdirSync(path.join(dir, ".opencode"), { recursive: true }).sort(), read(exclude)]);
+  const before = snapshot();
+  const env = (k, v) => (v === undefined ? delete process.env[k] : (process.env[k] = v));
+
+  env("FAKE_OC_BREAK_ON", ".opencode/agents/forge-builder.md");
+  assert.throws(() => install({ dir, target: "v1", model: "gw/luna", opencodeBin: FAKE_OC }), /rolled back[\s\S]*can no longer load[\s\S]*Configuration is invalid/);
+  env("FAKE_OC_BREAK_ON");
+  assert.equal(snapshot(), before, "every file put back");
+
+  env("FAKE_OC_BROKEN", "1");
+  assert.throws(() => install({ dir, target: "v1", model: "gw/luna", opencodeBin: FAKE_OC }), /already fails to load[\s\S]*--no-verify/);
+  env("FAKE_OC_BROKEN");
+  assert.equal(snapshot(), before);
+
+  env("FAKE_OC_EXTRA_AGENT", "forge-shipper");
+  assert.throws(() => install({ dir, target: "v1", model: "gw/luna", opencodeBin: FAKE_OC }), /agent "forge-shipper": your OpenCode configuration/);
+  env("FAKE_OC_EXTRA_AGENT");
+
+  const m = install({ dir, target: "v1", model: "gw/luna", opencodeBin: FAKE_OC });
+  assert.equal(m.checked, "opencode");
+  const r = reconfigureModels({ home: path.join(dir, ".opencode/forge"), planner: "anthropic/claude-opus-5-5", opencodeBin: FAKE_OC });
+  assert.equal(r.models.planner, "anthropic/claude-opus-5-5");
+  env("FAKE_OC_BREAK_ON", ".opencode/agents/forge.md");
+  assert.throws(() => reconfigureModels({ home: path.join(dir, ".opencode/forge"), planner: "x/y", opencodeBin: FAKE_OC }), /already fails|rolled back/);
+  env("FAKE_OC_BREAK_ON");
+  assert.match(read(path.join(dir, ".opencode/agents/forge-planner.md")), /claude-opus-5-5/, "model change rolled back");
+  uninstall({ dir });
+  assert.equal(snapshot(), before);
 });
 
 test("oc-forge CLI: render-check and help", () => {

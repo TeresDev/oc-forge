@@ -14,7 +14,13 @@ import { ForgeError, nowIso, readJsonIfExists, writeJson } from "./util.mjs";
 
 const STASH_PREFIX = "forge-sync";
 // Forge/OpenCode tooling stays in place so the CLI keeps working while changes are stashed.
-const STASH_EXCLUDES = [":(exclude,top).forge", ":(exclude,top).opencode"];
+const TOOLING_DIRS = [".forge", ".opencode"];
+
+/** Keep Forge/OpenCode tooling out of the stash. Ignored folders are never stashed anyway, and git rejects
+ *  pathspecs that name ignored paths, so only exclude the ones git doesn't already ignore. */
+function stashExcludes(root) {
+  return TOOLING_DIRS.filter((d) => g(root, ["check-ignore", "-q", d]).code !== 0).map((d) => `:(exclude,top)${d}`);
+}
 
 const statePath = (root) => path.join(forgeDir(root), "sync.json");
 const g = (root, args) => G.git(root, args, { allowFail: true });
@@ -136,7 +142,7 @@ export function sync(root, opts = {}) {
   if (dirty.length) {
     const before = g(root, ["rev-parse", "--verify", "--quiet", "refs/stash"]).stdout.trim();
     const msg = `${STASH_PREFIX}: ${branch} ${state.startedAt}`;
-    const r = g(root, ["stash", "push", "--include-untracked", "-m", msg, "--", ":/", ...STASH_EXCLUDES]);
+    const r = g(root, ["stash", "push", "--include-untracked", "-m", msg, "--", ":/", ...stashExcludes(root)]);
     const after = g(root, ["rev-parse", "--verify", "--quiet", "refs/stash"]).stdout.trim();
     if (r.code !== 0 || !after || after === before) throw new ForgeError(`Could not stash your changes: ${(r.stderr || r.stdout).trim()}`);
     state.stashSha = after;

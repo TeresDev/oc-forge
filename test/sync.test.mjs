@@ -213,3 +213,19 @@ test("conflict proposals: --propose writes base/ours/theirs; --accept applies ma
   assert.equal(forge(me, ["sync", "--continue"]).json.status, "synced");
   assert.equal(read(me, "app.txt"), "line1\nFEATURE and MAIN\nline3\n");
 });
+
+test("sync stashes your work when Forge's install is git-excluded (local oc-forge install)", () => {
+  const { me, pushToBase } = fixture();
+  writeFiles(me, { ".opencode/forge/x.mjs": "tooling\n" });
+  fs.appendFileSync(path.join(me, ".git/info/exclude"), "# >>> oc-forge\n/.opencode/\n# <<< oc-forge\n");
+  pushToBase({ "upstream.txt": "from main\n" });
+  writeFiles(me, { "wip.txt": "wip\n" });
+  const r = forge(me, ["sync"]);
+  assert.equal(r.code, 0, r.stderr + r.stdout);
+  assert.equal(r.json.status, "synced");
+  assert.equal(r.json.stash, "restored");
+  assert.equal(read(me, "wip.txt"), "wip\n");
+  assert.equal(read(me, "upstream.txt"), "from main\n");
+  assert.equal(read(me, ".opencode/forge/x.mjs"), "tooling\n");
+  assert.equal(stashCount(me), 0);
+});
