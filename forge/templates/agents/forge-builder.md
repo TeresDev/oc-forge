@@ -40,6 +40,8 @@
       "{{FORGE}} task judge*": "deny",
       "{{FORGE}} task commit*": "deny",
       "{{FORGE}} task start*": "deny",
+      "{{FORGE}} task finish*": "deny",
+      "{{FORGE}} task next*": "deny",
       "{{FORGE}} task reset*": "deny",
       "{{FORGE}} task fail*": "deny",
       "{{FORGE}} plan*": "deny",

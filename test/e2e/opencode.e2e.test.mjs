@@ -176,6 +176,7 @@ const GREET_PLAN = {
       instructions: ["Create src/greet.js with `exports.greet = (name) => `Hello, ${name}!`;`."],
       acceptance: [
         { id: "T1-AC1", description: "greet('Ada') returns the string Hello, Ada!", check: { type: "command", run: "node -e \"process.exit(require('./src/greet.js').greet('Ada') === 'Hello, Ada!' ? 0 : 1)\"", expectExit: 0 } },
+        { id: "T1-AC2", description: "greet is a single exported function with no side effects", check: { type: "review" } },
       ],
     },
   ],
@@ -193,11 +194,11 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
           () => bash(`${F} run new --goal 'Add a greet helper'`),
           () => task("forge-planner", `Plan Forge run \`${runId}\`. Idea: Add a greet helper. Write the plan JSON to \`.forge/runs/${runId}/plan.json\` and make \`${F} plan validate ${runId}\` pass.`),
           () => bash(`${F} plan accept ${runId}`),
-          () => bash(`${F} task start ${runId} T1 --json`),
-          () => task("forge-builder", `Execute the Forge task brief at ${lastJson(R).briefPath}`),
+          () => bash(`${F} task next ${runId} --start`),
+          () => task("forge-builder", lastJson(R).started[0].builderPrompt),
+          () => bash(`${F} task finish ${runId} T1`), // → needs-review (T1-AC2)
           () => task("forge-verifier", `Verify Forge task T1 of run ${runId}`),
-          () => bash(`${F} task commit ${runId} T1`),
-          () => bash(`${F} task next ${runId}`),
+          () => bash(`${F} task finish ${runId} T1`), // → done (verdict + commit)
           () => task("forge-integrator", `Integrate Forge run \`${runId}\`: run the run-level checks, then find or (if configured) create the Azure DevOps pull request.`),
           () => bash(`${F} review init --run ${runId}`),
           () => bash(`${F} review prepare ${find(R, /"reviewId": "([^"]+)"/)}`),
@@ -239,7 +240,8 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
       case "Forge verifier": {
         const [, taskId, runId] = req.prompt.match(/Verify Forge task (\S+) of run (\S+)/);
         if (n === 0) return { toolCall: bash(`${F} task verify ${runId} ${taskId}`) };
-        if (n === 1) return { toolCall: bash(`${F} task verdict ${runId} ${taskId}`) };
+        if (n === 1) return { toolCall: bash(`${F} task judge ${runId} ${taskId} ${lastJson(R).pendingReview[0]} pass --reason 'src/greet.js:1 single pure export'`) };
+        if (n === 2) return { toolCall: bash(`${F} task verdict ${runId} ${taskId}`) };
         return { text: `VERDICT: ${lastJson(R).status}` };
       }
       case "Forge integrator": {
@@ -298,6 +300,11 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
     const state = JSON.parse(fs.readFileSync(path.join(dir, ".forge/runs", runs[0], "state.json"), "utf8"));
     assert.equal(state.status, "complete");
     assert.equal(state.tasks.T1.status, "done");
+    const orch = gw.log.filter((l) => l.agent === "Forge").at(-1).toolResults;
+    assert.ok(orch.some((r) => /"status": "needs-review"/.test(r)), "finish handed the review criterion to the verifier");
+    assert.ok(orch.some((r) => /"status": "done"/.test(r) && /"commit": "[0-9a-f]{40}"/.test(r)), "finish committed the task");
+    const verify = JSON.parse(fs.readFileSync(path.join(dir, ".forge/runs", runs[0], "tasks/T1/verify-1.json"), "utf8"));
+    assert.equal(verify.results.find((r) => r.id === "T1-AC1").reused, true, "builder's self-check reused, not run twice");
     assert.match(spawnSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf8" }).stdout, /^forge\(T1\): Create greet helper/);
     assert.equal(spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: dir, encoding: "utf8" }).stdout.trim(), `forge/${runs[0]}`);
     const reviewId = state.reviews[0];

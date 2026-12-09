@@ -25,6 +25,8 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 | `maxCriteriaPerTask` | 6 | Acceptance criteria per task |
 | `maxObjectiveLength` | 200 | Characters in a task objective (which must also be one sentence) |
 | `requireMachineCheck` | true | Each task needs ≥1 non-`review` check |
+| `critique` | `"auto"` | Plan critic: `auto` = only plans with ≥ `critiqueMinTasks` tasks, `always`, or `never` |
+| `critiqueMinTasks` | 3 | Smallest plan the critic reviews in `auto` mode |
 | `maxCheckTimeoutSec` | 900 | Upper bound for any check's `timeoutSec` |
 | `vagueTerms` | properly, correctly, robust, … | Words rejected in acceptance descriptions |
 | `alwaysAllowedFiles` | lockfiles | Files any task may change without listing them |
@@ -35,12 +37,13 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 | Key | Default | Meaning |
 |---|---|---|
 | `maxAttempts` | 3 | Builder attempts per task before it is blocked |
-| `maxParallelBuilders` | 1 | Tasks in flight at once. Tasks writing the same file never run together. |
+| `maxParallelBuilders` | 1 | Tasks in flight at once (their builders are launched together). Tasks writing the same file never run together. All builders share one working tree, so raise this only when tasks are independent and the project's checks don't trip over each other's half-finished edits (e.g. one compiled project). |
 | `createBranch` | true | Build on `forge/<runId>` instead of the current branch |
 | `branchPrefix` | `"forge/"` | Prefix for run branches. The integrator may only push branches matching `forge/*`. |
 | `commitPerTask` | true | One commit per verified task (`forge(T3): <title>` plus `Forge-Run`/`Forge-Task` trailers) |
 | `allowDirtyTree` | false | Allow accepting a plan with uncommitted changes |
 | `defaultCheckTimeoutSec` | 300 | Timeout for checks without `timeoutSec` |
+| `reuseSelfCheck` | true | Official verification reuses the builder's self-check result for command checks when the code is byte-for-byte identical (HEAD + every uncommitted file), so the build/tests don't run twice |
 
 ## `review`
 

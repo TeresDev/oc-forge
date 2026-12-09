@@ -216,3 +216,67 @@ test("CLI errors are reported on stderr with a non-zero exit", () => {
   assert.equal(forge(dir, ["frobnicate"]).code, 1);
   assert.match(forge(dir, ["run", "new", "--goal", "../../etc"]).json.runId, /^\d{8}-\d{6}-etc$/);
 });
+
+test("fast path: next --start, builder self-check reused by finish (verify + verdict + commit), critic skipped for small plans", () => {
+  const dir = makeRepo();
+  const plan = samplePlan();
+  // Count how often T2's command check really runs (the counter lives in .forge/, which is not part of the code).
+  plan.tasks[1].acceptance[0].check.run = "node -e \"require('fs').appendFileSync('.forge/check-runs','x')\" && node --test test/sum.test.js";
+  const { runId } = newRunWithPlan(dir, plan);
+  const v = forge(dir, ["plan", "validate", runId, "--json"]);
+  assert.equal(v.json.critique, "skip", "2-task plan skips the critic");
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+
+  const n1 = forge(dir, ["task", "next", runId, "--start"]);
+  assert.equal(n1.json.action, "build");
+  assert.equal(n1.json.started[0].id, "T1");
+  assert.match(n1.json.started[0].builderPrompt, /^Execute the Forge task brief at .*T1/);
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) {\n  return a + b;\n}\n" });
+  const f1 = forge(dir, ["task", "finish", runId, "T1"]);
+  assert.equal(f1.code, 0, f1.stderr);
+  assert.equal(f1.json.status, "done");
+  assert.match(f1.json.commit, /^[0-9a-f]{40}$/);
+  assert.equal(f1.json.next.action, "build");
+
+  const n2 = forge(dir, ["task", "next", runId, "--start"]);
+  assert.deepEqual(n2.json.started.map((t) => t.id), ["T2"]);
+  writeFiles(dir, { "test/sum.test.js": "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { sum } from '../src/sum.js';\ntest('sum', () => assert.equal(sum(2, 3), 5));\n" });
+  const runs = () => (fs.existsSync(path.join(dir, ".forge/check-runs")) ? fs.readFileSync(path.join(dir, ".forge/check-runs"), "utf8").length : 0);
+  assert.equal(forge(dir, ["task", "check", runId, "T2"]).code, 0);
+  assert.equal(runs(), 1);
+  // Code changed after the self-check → the check runs again; unchanged → reused.
+  fs.appendFileSync(path.join(dir, "test/sum.test.js"), "// tidy\n");
+  const f2 = forge(dir, ["task", "finish", runId, "T2"]);
+  assert.equal(f2.json.status, "done", f2.stdout);
+  assert.equal(runs(), 2, "changed code is re-checked");
+  assert.equal(f2.json.next.action, "complete");
+  const verify = JSON.parse(fs.readFileSync(path.join(dir, `.forge/runs/${runId}/tasks/T2/verify-1.json`), "utf8"));
+  assert.ok(!verify.results[0].reused);
+});
+
+test("finish reuses an unchanged self-check, and hands review criteria to the verifier", () => {
+  const dir = makeRepo();
+  const plan = samplePlan();
+  plan.tasks = [plan.tasks[0]];
+  plan.tasks[0].acceptance.push(
+    { id: "T1-AC2", description: "sum.js runs under node", check: { type: "command", run: "node -e \"require('fs').appendFileSync('.forge/check-runs','x')\" && node src/sum.js", expectExit: 0 } },
+    { id: "T1-AC3", description: "The function has no side effects", check: { type: "review" } },
+  );
+  const { runId } = newRunWithPlan(dir, plan);
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+  forge(dir, ["task", "next", runId, "--start"]);
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) {\n  return a + b;\n}\n" });
+  forge(dir, ["task", "check", runId, "T1"]);
+  const runs = () => fs.readFileSync(path.join(dir, ".forge/check-runs"), "utf8").length;
+  assert.equal(runs(), 1);
+  const f = forge(dir, ["task", "finish", runId, "T1"]);
+  assert.equal(f.code, 0, f.stderr);
+  assert.equal(f.json.status, "needs-review");
+  assert.deepEqual(f.json.pendingReview, ["T1-AC3"]);
+  assert.equal(runs(), 1, "unchanged code: the self-check result was reused");
+  const rec = JSON.parse(fs.readFileSync(path.join(dir, `.forge/runs/${runId}/tasks/T1/verify-1.json`), "utf8"));
+  assert.equal(rec.results.find((r) => r.id === "T1-AC2").reused, true);
+  assert.equal(forge(dir, ["task", "judge", runId, "T1", "T1-AC3", "pass", "--reason", "pure function, src/sum.js:2"]).code, 0);
+  const done = forge(dir, ["task", "finish", runId, "T1"]);
+  assert.equal(done.json.status, "done", done.stdout);
+});

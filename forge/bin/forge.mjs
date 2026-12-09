@@ -38,13 +38,15 @@ PLANS
   forge plan show [runId]
 
 TASKS
-  forge task next [runId]                  what to do next: build | commit | wait | complete | blocked
+  forge task next [runId] [--start]        what to do next: build | commit | wait | complete | blocked
+                                           (--start also starts the tasks it hands out and prints their briefs)
   forge task start <runId> <taskId>        mark building, write the builder brief, print it
   forge task brief <runId> <taskId>        print the current brief
-  forge task check <runId> <taskId>        dry-run verification (for builders; records nothing)
+  forge task check <runId> <taskId>        dry-run verification (for builders; remembered so verify can reuse it)
   forge task verify <runId> <taskId>       official verification (machine checks + scope)
   forge task judge <runId> <taskId> <criterionId> pass|fail --reason "..."
   forge task verdict <runId> <taskId>      close verification → commit | retry | blocked
+  forge task finish <runId> <taskId>       verify + verdict + commit in one step (needs-review → forge-verifier)
   forge task commit <runId> <taskId>       commit the task's in-scope changes
   forge task fail <runId> <taskId> --reason "..."
   forge task reset <runId> <taskId>
@@ -107,7 +109,7 @@ function readStdin() {
 }
 
 async function main(argv) {
-  const { _: pos, flags } = parseArgs(argv, { booleans: ["json", "allow-dirty", "allow-missing", "no-fetch", "help", "dry-run", "continue", "abort", "status", "full", "propose", "accept", "no-branch"] });
+  const { _: pos, flags } = parseArgs(argv, { booleans: ["json", "allow-dirty", "allow-missing", "no-fetch", "help", "dry-run", "continue", "abort", "status", "full", "propose", "accept", "no-branch", "start"] });
   const [group, cmd, ...rest] = pos;
   if (!group || flags.help || group === "help") return out(HELP);
   const root = projectRoot(flags);
@@ -208,8 +210,9 @@ async function main(argv) {
       const isFile = target.endsWith(".json") && fs.existsSync(path.resolve(root, target));
       // A run id validates with the run's context (work-item criteria, PR threads); a file on its own.
       const result = isFile ? validatePlan(readJson(path.resolve(root, target)), cfg) : R.validateRunPlan(root, target, cfg);
-      if (json) out({ valid: result.errors.length === 0, errors: result.errors, warnings: result.warnings });
-      else out(formatValidation(result));
+      const critique = !isFile && result.errors.length === 0 ? (R.critiqueNeeded(R.loadPlan(root, target), cfg) ? "required" : "skip") : undefined;
+      if (json) out({ valid: result.errors.length === 0, errors: result.errors, warnings: result.warnings, ...(critique ? { critique } : {}) });
+      else out(formatValidation(result) + (critique ? `\ncritique: ${critique}` : ""));
       return result.errors.length ? 1 : 0;
     }
     case "plan accept": {
@@ -242,7 +245,22 @@ async function main(argv) {
     // ------------------------------------------------------------ task
     case "task next": {
       const id = R.resolveRunId(root, rest[0]);
-      return out({ runId: id, ...R.nextAction(root, id, cfg) });
+      const n = R.nextAction(root, id, cfg);
+      // --start: start every task handed out, so the orchestrator can launch builders straight away.
+      if (flags.start && n.action === "build") {
+        n.started = n.tasks.map((t) => {
+          const r = R.startTask(root, id, t, cfg);
+          return { id: t, briefPath: r.briefPath, attempt: r.attempt, builderPrompt: `Execute the Forge task brief at ${r.briefPath}` };
+        });
+        n.message = `Started ${n.tasks.join(", ")}. Launch one forge-builder per task with its builderPrompt, then \`forge task finish ${id} <taskId>\` for each.`;
+      }
+      return out({ runId: id, ...n });
+    }
+    case "task finish": {
+      const [id, taskId] = need(rest, 2, "forge task finish <runId> <taskId>");
+      const r = await R.finishTask(root, id, taskId, cfg);
+      out({ task: taskId, ...r });
+      return r.status === "done" || r.status === "needs-review" ? 0 : 1;
     }
     case "task start": {
       const [id, taskId] = need(rest, 2, "forge task start <runId> <taskId>");

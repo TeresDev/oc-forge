@@ -7,6 +7,7 @@
 //
 // State lives in .forge/runs/<runId>/state.json and is written atomically after every
 // transition, so an interrupted session resumes exactly where it stopped (`forge run resume`).
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { runChecks } from "./checks.mjs";
@@ -365,6 +366,19 @@ export function scopeReport(root, plan, state, task, cfg) {
  * Run the task's machine checks plus the scope check. With record=false this is a dry run a
  * builder can use on itself; with record=true it is the verifier's official result.
  */
+/** HEAD plus the content of every uncommitted file (tooling excluded): equal fingerprints = identical code. */
+export function treeFingerprint(root) {
+  const h = createHash("sha256");
+  h.update(G.headSha(root) ?? "no-head");
+  for (const f of G.dirtyFiles(root).filter((x) => !matchesAny(x, TOOLING_PATHS)).sort()) {
+    const p = path.join(root, f);
+    h.update(`\0${f}\0`);
+    const st = fs.existsSync(p) ? fs.statSync(p) : null;
+    h.update(st?.isFile() ? fs.readFileSync(p) : st ? "<dir>" : "<deleted>");
+  }
+  return h.digest("hex");
+}
+
 export async function verifyTask(root, runId, taskId, cfg, { record = true } = {}) {
   const state = loadState(root, runId);
   const plan = loadPlan(root, runId);
@@ -372,7 +386,23 @@ export async function verifyTask(root, runId, taskId, cfg, { record = true } = {
   if (record && ts.status !== "building" && ts.status !== "verifying") {
     throw new ForgeError(`Task ${taskId} is "${ts.status}". Only a task that was started (building) can be verified.`);
   }
-  const results = await runChecks(task.acceptance, { root, defaultTimeoutSec: cfg.run.defaultCheckTimeoutSec });
+  // Command checks the builder's self-check already ran on exactly this code are not run again.
+  const fingerprint = cfg.run.reuseSelfCheck ? treeFingerprint(root) : null;
+  const sc = ts.selfCheck;
+  const reusable = new Map(
+    fingerprint && sc?.fingerprint === fingerprint && sc.attempt === ts.attempts ? sc.results.map((r) => [r.id, r]) : [],
+  );
+  const fresh = await runChecks(
+    task.acceptance.filter((c) => !reusable.has(c.id)),
+    { root, defaultTimeoutSec: cfg.run.defaultCheckTimeoutSec },
+  );
+  const results = task.acceptance.map((c) => (reusable.has(c.id) ? { ...reusable.get(c.id), reused: true } : fresh.shift()));
+  if (!record && fingerprint) {
+    const commandResults = results.filter((r) => r.type === "command" && (r.status === "pass" || r.status === "fail")).map(({ reused, ...r }) => r);
+    mutateState(root, runId, (st) => {
+      st.tasks[taskId].selfCheck = { fingerprint, attempt: ts.attempts, at: nowIso(), results: commandResults };
+    });
+  }
   const scope = scopeReport(root, plan, state, task, cfg);
   const scopeProblems = [];
   if (scope.outOfScope.length) scopeProblems.push(`changed files outside the task's file list: ${scope.outOfScope.join(", ")}`);
@@ -451,6 +481,35 @@ export function verdictTask(root, runId, taskId, cfg) {
   event(root, runId, `task.${ts.status}`, { taskId, attempt: ts.attempts, failures });
   const next = ok ? "commit" : ts.status === "blocked" ? "blocked" : "retry";
   return { status: ts.status, next, failures, attemptsLeft: cfg.run.maxAttempts - ts.attempts };
+}
+
+/**
+ * One step after a builder reports back: verify (reusing its self-check), record the verdict, and commit when it
+ * passes. Returns "needs-review" when the task has review criteria an agent must judge first (forge-verifier).
+ */
+export async function finishTask(root, runId, taskId, cfg) {
+  const { ts } = getTask(loadPlan(root, runId), loadState(root, runId), taskId);
+  if (ts.status === "done") return { status: "done", sha: ts.commit ?? null, next: nextAction(root, runId, cfg) };
+  if (ts.status === "building") await verifyTask(root, runId, taskId, cfg, { record: true });
+  else if (ts.status !== "verifying" && ts.status !== "verified") {
+    throw new ForgeError(`Task ${taskId} is "${ts.status}"; only a started task can be finished.`);
+  }
+  const now = loadState(root, runId).tasks[taskId];
+  if (now.status === "verifying") {
+    const s = summarize(now.verification);
+    if (s.pendingReview.length) {
+      return {
+        status: "needs-review",
+        pendingReview: s.pendingReview,
+        mechanical: s.mechanical,
+        next: `Launch forge-verifier with "Verify Forge task ${taskId} of run ${runId}", then run \`forge task finish ${runId} ${taskId}\` again.`,
+      };
+    }
+    const v = verdictTask(root, runId, taskId, cfg);
+    if (v.status !== "verified") return { ...v, next: nextAction(root, runId, cfg) };
+  }
+  const c = commitTask(root, runId, taskId, cfg);
+  return { status: "done", ...c, next: nextAction(root, runId, cfg) };
 }
 
 function failureNotes(v) {
@@ -660,6 +719,14 @@ export function describeCheck(ch) {
 }
 
 // ---------------------------------------------------------------- plan critique
+
+/** Whether this plan should go to the plan critic (plan.critique: auto|always|never). */
+export function critiqueNeeded(plan, cfg) {
+  const mode = cfg.plan.critique ?? "auto";
+  if (mode === "always") return true;
+  if (mode === "never") return false;
+  return (plan?.tasks?.length ?? 0) >= (cfg.plan.critiqueMinTasks ?? 3);
+}
 
 export function latestCritique(root, runId) {
   const dir = path.join(runDir(root, runId), "critiques");

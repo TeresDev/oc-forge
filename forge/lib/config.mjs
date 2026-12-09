@@ -23,6 +23,9 @@ export const DEFAULTS = Object.freeze({
     maxObjectiveLength: 200,
     maxCriteriaPerTask: 6,
     requireMachineCheck: true,
+    // Plan critic: "auto" = only for plans with at least critiqueMinTasks tasks; "always"; "never".
+    critique: "auto",
+    critiqueMinTasks: 3,
     maxCheckTimeoutSec: 900,
     vagueTerms: [
       "properly",
@@ -78,6 +81,9 @@ export const DEFAULTS = Object.freeze({
     commitPerTask: true,
     allowDirtyTree: false,
     defaultCheckTimeoutSec: 300,
+    // Reuse the builder's self-check results for command checks when the working tree is byte-for-byte the same
+    // (HEAD + every uncommitted file), instead of running the same build/tests twice.
+    reuseSelfCheck: true,
   },
   review: {
     afterBuild: true,

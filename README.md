@@ -138,6 +138,21 @@ Headless: `opencode run --command forge-review 1234`, or `opencode run --agent f
 Run `/forge-review` from a clone of the PR's repository. Forge fetches the PR branches into
 `refs/forge-review/<id>/*` and reads files at the PR commit, so your checkout and branches are never touched.
 
+## Speed
+
+Most of a run's time is model round trips, so Forge keeps them to a minimum:
+
+* **One step per task after the builder.** `task finish` verifies, records the verdict and commits. The verifier
+  agent is only launched for criteria that need judgement (`review` checks); machine checks never need it.
+* **No double test runs.** The builder's self-check result is reused when the code hasn't changed since
+  (`run.reuseSelfCheck`).
+* **Start-and-brief in one call.** `task next --start` starts the next task(s) and returns the builder prompts.
+* **Critic only where it pays.** Plans with fewer than 3 tasks skip the plan critic (`plan.critique`).
+* **Parallel reviewers.** The review lenses run at the same time. Builders can too (`run.maxParallelBuilders`);
+  see the caveat in [CONFIG](docs/CONFIG.md).
+
+To measure a real run on your own model, use `test/bench/real-run.mjs` (see the header of that file).
+
 ## Team memory: your Obsidian vault
 
 Forge treats your local Obsidian vault as the team's memory. That vault holds the company's Confluence notes and your
