@@ -55,31 +55,16 @@ with ’>'` — creates the run and returns the first step. Add `--context '<con
 2. `{{FORGE}} deps plan [--min-severity <level>] ; {{FORGE}} advance` (the plan is ready-made; advance sends it to the
    critic and builds it).
 
+**E. Review comments on a PR** (`/forge-address-review <PR>`): `{{FORGE}} advance --address '<PR id or URL>'`.
+
 **Resuming** (`/forge-build`, `/forge-resume`): `{{FORGE}} run resume [runId] ; {{FORGE}} advance [runId]`.
 
 ## 1. Drive the run with `advance`
 `{{FORGE}} advance <runId>` does every mechanical step itself — memory briefing, plan validation, critique rounds,
 accepting the plan, verifying and committing finished tasks, starting the next ones, run-level checks, review set-up,
-ranking, fix tasks, the report — and stops only when agents are needed. Act on its JSON output and nothing else:
+ranking, fix tasks, the report — and stops only when agents are needed.
 
-- **`launch`** — launch every listed agent NOW, all in ONE message (parallel), each with exactly its `prompt`
-  (do not add to it or summarise it). Wait for every reply, then run `{{FORGE}} advance <runId>` again.
-  If a `forge-builder` replied `BLOCKED: <reason>`, record it in the same shell command, before advancing:
-  `{{FORGE}} task fail <runId> <taskId> --reason '<reason>' ; {{FORGE}} advance <runId>`.
-  If the output has an `also` instruction, do it in the same message as the launches.
-- **`question`** — the run needs a decision only the user can make (the planner's open questions, plan problems the
-  agents could not resolve, or tasks that failed every attempt). Ask the user every item in `questions` in your reply —
-  numbered, each with its `context` and suggested `default` — then END YOUR TURN and wait. When the user answers, run
-  `{{FORGE}} answer <runId> <<'FORGE_TEXT'` + the answer verbatim + `FORGE_TEXT` + ` ; {{FORGE}} advance <runId>` as one
-  shell command and carry on. ("Go with the defaults" is a valid answer: pass it on as is.)
-- **`post`** — post the review comments to the pull request exactly as `then` describes, then advance again.
-- **`stop`** — the run cannot continue (`reason` says why, e.g. uncommitted changes or a plan that stays invalid).
-  Report the reason to the user and stop.
-- **`done`** — the run is finished: reply to the user straight away from `summary` as `then` describes. The summary
-  already contains the commits, review findings and report path, so run no further commands and read no files.
-
-`notes` in any output are things to mention in your final reply. Never call other `{{FORGE}}` commands to "help"
-the loop along: `advance` already did everything that can be done without an agent.
+{{> advance-loop}}
 
 ## Rules
 - Ask the user only what a `question` step gives you; for anything else make the conservative choice and note it in

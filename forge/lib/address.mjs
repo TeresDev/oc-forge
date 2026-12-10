@@ -1,7 +1,7 @@
 // Address PR review comments: PR threads → fix tasks / replies → build → reply on each thread.
 import fs from "node:fs";
 import path from "node:path";
-import { branchFromRef, findKey, lenientJson, parsePrArg, prInfoFromResponse } from "./ado.mjs";
+import { branchFromRef, findKey, lenientJson, parseAdoRemote, parsePrArg, prInfoFromResponse } from "./ado.mjs";
 import * as G from "./git.mjs";
 import { runDir } from "./paths.mjs";
 import { loadPlan, loadState, mutateState, newRun, TOOLING_PATHS } from "./run.mjs";
@@ -14,7 +14,13 @@ export function startAddress(root, prArg) {
   const pr = parsePrArg(prArg);
   if (!pr) throw new ForgeError(`"${prArg}" is not a PR id or Azure DevOps pull request URL.`);
   const r = newRun(root, `Address review comments on PR ${pr.prId}`, { mode: "address", noBranch: true, prId: pr.prId });
-  return { ...r, prId: pr.prId };
+  // Where the PR lives: from its URL, else from origin (a bare id means "a PR of this repository").
+  const remote = parseAdoRemote(G.remoteUrl(root) ?? "");
+  const target = { prId: pr.prId, project: pr.project ?? remote?.project ?? null, repo: pr.repo ?? remote?.repo ?? null };
+  mutateState(root, r.runId, (s) => {
+    s.prTarget = target;
+  });
+  return { ...r, prId: pr.prId, target };
 }
 
 function readPr(root, runId) {

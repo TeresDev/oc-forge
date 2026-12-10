@@ -277,3 +277,88 @@ test("generated files are in scope and committed with the task, however many the
   assert.equal(committed.length, 400);
   assert.match(git(dir, "log", "-1", "--format=%s", "--", "assets/sprites"), /^forge\(T1\)/);
 });
+
+// ------------------------------------------------------------------ address review
+
+/** An address-review run driven up to the integrator's push: a clone of a local "origin" with PR branch feature/sum. */
+function addressRunToPush() {
+  const seed = makeRepo({ "src/sum.js": SUM });
+  const origin = path.join(path.dirname(seed), `origin-${path.basename(seed)}.git`);
+  git(seed, "init", "-q", "--bare", "-b", "main", origin);
+  git(seed, "remote", "add", "origin", origin);
+  git(seed, "push", "-q", "origin", "main", "main:feature/sum");
+  const dir = `${seed}-me`;
+  git(path.dirname(seed), "clone", "-q", origin, dir);
+  fs.writeFileSync(path.join(dir, "forge.json"), JSON.stringify({ plan: { critique: "never" } }));
+  git(dir, "add", "forge.json");
+  git(dir, "commit", "-qm", "config");
+  git(dir, "push", "-q", "origin", "HEAD:feature/sum");
+
+  // A bare PR id needs an Azure DevOps origin to know the repository.
+  const bare = forge(dir, ["advance", "--address", "77"]);
+  assert.equal(bare.json.stop, true);
+  assert.match(bare.json.reason, /Pass the PR's URL/);
+
+  let r = forge(dir, ["advance", "--address", "https://dev.azure.com/org/P/_git/r/pullrequest/77"]).json;
+  const runId = r.runId;
+  const runDir = path.join(dir, ".forge/runs", runId);
+  assert.equal(r.phase, "fetch");
+  assert.deepEqual(r.fetch.map((f) => [f.tool, f.args]), [
+    ["repo_pull_request", { action: "get", repositoryId: "r", pullRequestId: 77, project: "P" }],
+    ["repo_pull_request_thread", { action: "list", repositoryId: "r", pullRequestId: 77, project: "P" }],
+  ]);
+  fs.writeFileSync(path.join(runDir, "pr.json"), JSON.stringify({ pullRequestId: 77, title: "Sum", sourceRefName: "refs/heads/feature/sum", targetRefName: "refs/heads/main", repository: { id: "repo-guid", name: "r", project: { name: "P" } } }));
+  fs.writeFileSync(path.join(runDir, "threads-raw.json"), JSON.stringify([
+    { id: 1, status: "active", threadContext: { filePath: "/src/sum.js", rightFileStart: { line: 2 } }, comments: [{ id: 1, author: { displayName: "Ana" }, content: "Reject non-numbers.", commentType: "text" }] },
+    { id: 2, status: "active", comments: [{ id: 1, author: { displayName: "Ben" }, content: "Use reduce?", commentType: "text" }] },
+  ]));
+  // Checked out the PR branch; the planner is told about the threads.
+  r = advance(dir, runId);
+  assert.deepEqual(agents(r), ["forge-planner"]);
+  assert.match(r.launch[0].prompt, /address-review run for PR 77[\s\S]*threads\.md/);
+  assert.equal(git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(), "feature/sum");
+  assert.ok(r.notes.some((n) => /2 open thread/.test(n)));
+
+  const plan = samplePlan();
+  plan.tasks = [{ ...plan.tasks[0], id: "T1", files: { create: [], modify: ["src/sum.js"], read: [] }, source: { type: "thread", threadId: 1 } }];
+  plan.tasks[0].instructions = ["Make sum throw a TypeError for non-numbers."];
+  plan.tasks[0].acceptance = [{ id: "T1-AC1", description: "sum.js throws a TypeError for non-numbers", check: { type: "file_contains", path: "src/sum.js", pattern: "TypeError" } }];
+  plan.replies = [{ threadId: 2, answer: "Two arguments only, so a + b is clearer.", status: "Closed" }];
+  fs.writeFileSync(path.join(runDir, "plan.json"), JSON.stringify(plan));
+  r = advance(dir, runId);
+  assert.deepEqual(r.launch.map((l) => [l.agent, l.taskId]), [["forge-builder", "T1"]]);
+  assert.equal(git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim(), "feature/sum", "no new branch in address mode");
+
+  // Built → run checks pass → the integrator is asked to push (no review in address mode).
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) {\n  if (typeof a !== 'number') throw new TypeError('numbers');\n  return a + b;\n}\n" });
+  r = advance(dir, runId);
+  assert.deepEqual(agents(r), ["forge-integrator"]);
+  assert.match(r.launch[0].prompt, /address mode.*push the PR branch `feature\/sum`/);
+  return { dir, runId, origin };
+}
+
+test("advance --address: fetch PR + threads → checkout → plan → build → push → replies → finish", () => {
+  const { dir, runId, origin } = addressRunToPush();
+  git(dir, "push", "-q", "origin", "feature/sum"); // the integrator pushes
+  let r = advance(dir, runId);
+  assert.equal(r.phase, "reply");
+  assert.deepEqual(r.reply.map((x) => [x.threadId, x.args.status, x.args.action]), [[1, "Fixed", "reply"], [2, "Closed", "reply"]]);
+  assert.match(r.reply[0].args.content, /Addressed in `[0-9a-f]{8}`/);
+  assert.match(r.then, /address record .* ; … ; .*advance/);
+  forge(dir, ["address", "record", runId, "1", "ok"]);
+  forge(dir, ["address", "record", runId, "2", "failed:timeout"]);
+  r = advance(dir, runId);
+  assert.equal(r.done, true, JSON.stringify(r).slice(0, 500));
+  assert.equal(r.summary.status, "complete");
+  assert.equal(r.summary.pr, 77);
+  assert.ok(r.summary.notes.some((n) => /Replied on 1 of 2 thread\(s\); failed: 2 \(failed:timeout\)/.test(n)), r.summary.notes.join("\n"));
+  assert.match(git(origin, "log", "-1", "--format=%s", "feature/sum"), /^forge\(T1\)/);
+});
+
+test("advance --address never posts replies for fixes that are not on origin", () => {
+  const { dir, runId } = addressRunToPush();
+  const r = advance(dir, runId); // the integrator did not push
+  assert.equal(r.done, true);
+  assert.equal(r.phase, undefined);
+  assert.ok(r.summary.notes.some((n) => /were not pushed to origin\/feature\/sum[\s\S]*no replies were posted/.test(n)));
+});

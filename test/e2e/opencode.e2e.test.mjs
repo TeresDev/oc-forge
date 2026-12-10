@@ -560,6 +560,7 @@ test("/forge-address-review fixes a review comment on the PR branch, pushes, and
 
   let runId;
   let runDir;
+  let pending = null;
   const gw = await startMockGateway((req) => {
     const R = req.toolResults;
     const n = R.length;
@@ -568,33 +569,47 @@ test("/forge-address-review fixes a review comment on the PR branch, pushes, and
     const one = (c) => ({ toolCall: c });
     switch (req.agent) {
       case "Forge address-review": {
-        if (n >= 1) ({ runId, runDir } = JSON.parse(R[0].slice(R[0].indexOf("{"))));
-        const steps = [
-          () => bash(`${F} address start --pr 77`),
-          () => ({ name: ado("repo_pull_request"), args: { action: "get", repositoryId: "r", pullRequestId: 77, project: "P" } }),
-          () => addFile(`${runDir}/pr.json`, R[1]),
-          () => ({ name: ado("repo_pull_request_thread"), args: { action: "list", repositoryId: "repo-guid", pullRequestId: 77, project: "P" } }),
-          () => addFile(`${runDir}/threads-raw.json`, R[3]),
-          () => bash(`${F} address checkout ${runId}`),
-          () => bash(`${F} address threads ${runId}`),
-          () => task("forge-planner", `Plan Forge run \`${runId}\`. This is an address-review run for PR 77. Every open thread in \`${runDir}/threads.md\` must get a fix task or a reply.`),
-          () => bash(`${F} plan validate ${runId}`),
-          () => task("forge-plan-critic", `Critique the plan of Forge run ${runId}`),
-          () => bash(`${F} plan accept ${runId}`),
-          () => bash(`${F} task start ${runId} T1 --json`),
-          () => task("forge-builder", `Execute the Forge task brief at ${JSON.parse(R[11].slice(R[11].indexOf("{"))).briefPath}`),
-          () => task("forge-verifier", `Verify Forge task T1 of run ${runId}`),
-          () => bash(`${F} task commit ${runId} T1`),
-          () => task("forge-integrator", `Integrate Forge run ${runId} (address mode): run the run-level checks and push the PR branch`),
-          () => bash(`${F} address replies ${runId}`),
-          () => ({ toolCalls: JSON.parse(R[16].slice(R[16].indexOf("{"))).replies.map((r) => ({ name: ado("repo_pull_request_thread_write"), args: r.args })) }),
-        ];
-        if (n < steps.length) {
-          const r = steps[n]();
-          return r.name ? one(r) : r;
+        // The agent only runs the advance loop: fetch from Azure DevOps when told, launch agents, post replies.
+        if (n === 0) return one(bash(`${F} advance --address https://dev.azure.com/org/P/_git/r/pullrequest/77`));
+        const last = (() => {
+          const r = R.at(-1);
+          try {
+            return JSON.parse(r.slice(r.indexOf("{")));
+          } catch {
+            return null;
+          }
+        })();
+        if (last?.runId && !runId) ({ runId } = last), (runDir = `.forge/runs/${runId}`);
+        if (pending?.kind === "fetch") {
+          // Save each raw tool output to its file: the PR is the object with pullRequestId, the threads are the array.
+          const outs = R.slice(-pending.items.length);
+          const prOut = outs.find((o) => o.includes("pullRequestId") && !o.trim().startsWith("["));
+          const thOut = outs.find((o) => o.trim().startsWith("["));
+          pending = { kind: "wrote" };
+          // This model gets apply_patch (not write) for edits, as GPT-style models do in OpenCode.
+          return { toolCalls: [addFile(`${runDir}/pr.json`, prOut), addFile(`${runDir}/threads-raw.json`, thOut)] };
         }
-        if (n === steps.length + 1) return one(bash(`${F} address record ${runId} 1 ok && ${F} address record ${runId} 2 ok && ${F} run finish ${runId}`));
-        return { text: "ADDRESSED" };
+        if (pending?.kind === "reply") {
+          const ids = pending.ids;
+          pending = null;
+          return one(bash(`${ids.map((id) => `${F} address record ${runId} ${id} ok`).join(" ; ")} ; ${F} advance ${runId}`));
+        }
+        if (pending?.kind === "wrote") {
+          pending = null;
+          return one(bash(`${F} advance ${runId}`));
+        }
+        if (last?.fetch) {
+          pending = { kind: "fetch", items: last.fetch };
+          return { toolCalls: last.fetch.map((f) => ({ name: ado(f.tool), args: f.args })) };
+        }
+        if (last?.reply) {
+          pending = { kind: "reply", ids: last.reply.map((x) => x.threadId) };
+          return { toolCalls: last.reply.map((x) => ({ name: ado(x.tool), args: x.args })) };
+        }
+        if (last?.launch) return { toolCalls: last.launch.map((l) => task(l.agent, l.prompt)) };
+        if (last?.done) return { text: `ADDRESSED: ${JSON.stringify(last.summary).slice(0, 300)}` };
+        if (last?.stop) return { text: `STOPPED: ${last.reason}` };
+        return one(bash(`${F} advance ${runId}`));
       }
       case "Forge planner": {
         const id = req.prompt.match(/Plan Forge run `([^`]+)`/)[1];
@@ -620,10 +635,9 @@ test("/forge-address-review fixes a review comment on the PR branch, pushes, and
         return { text: "VERDICT: verified" };
       }
       case "Forge integrator": {
-        const id = req.prompt.match(/Integrate Forge run (\S+)/)[1];
-        if (n === 0) return one(bash(`${F} run verify ${id}`));
-        if (n === 1) return one(bash("git push origin feature/sum"));
-        return { text: "checks PASS; pushed feature/sum" };
+        assert.match(req.prompt, /Deliver Forge run `[^`]+` \(address mode\).*push the PR branch `feature\/sum`/);
+        if (n === 0) return one(bash("git push origin feature/sum"));
+        return { text: "pushed feature/sum" };
       }
       default:
         return { text: "Forge address e2e" };

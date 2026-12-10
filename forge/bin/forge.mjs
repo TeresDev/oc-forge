@@ -40,7 +40,7 @@ PLANS
   forge plan show [runId]
 
 TASKS
-  forge advance [runId] | --goal '<idea>' [--context '…']
+  forge advance [runId] | --goal '<idea>' [--context '…'] | --address <PR id or URL>
   forge answer <runId> [--text '…']        record the user's answer to the questions advance asked (text on stdin)
                                            run every deterministic step and print which agents to launch next
   forge task next [runId] [--start]        what to do next: build | commit | wait | complete | blocked
@@ -126,6 +126,7 @@ async function main(argv) {
     const { advance } = await import("../lib/pilot.mjs");
     let id = cmd;
     if (!id && flags.goal) id = R.newRun(root, String(flags.goal), { context: str(flags.context) }).runId;
+    if (!id && flags.address) id = A.startAddress(root, String(flags.address)).runId;
     id = R.resolveRunId(root, id);
     const r = await advance(root, id, cfg);
     out(r);

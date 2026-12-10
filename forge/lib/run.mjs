@@ -679,7 +679,9 @@ export function finishRun(root, runId) {
   const state = loadState(root, runId);
   const all = Object.values(state.tasks);
   const runChecksOk = (state.runVerification?.results ?? []).every((r) => r.status !== "fail");
-  state.status = all.length && all.every((t) => t.status === "done") && runChecksOk ? "complete" : "partial";
+  // An address-review run may legitimately have no tasks (every thread answered with a reply).
+  const hasWork = all.length > 0 || state.mode === "address";
+  state.status = hasWork && all.every((t) => t.status === "done") && runChecksOk ? "complete" : "partial";
   state.finishedAt = nowIso();
   saveState(root, state);
   event(root, runId, "run.finished", { status: state.status });

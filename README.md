@@ -271,7 +271,7 @@ Obsidian's own registry. Otherwise set `FORGE_VAULT=/path/to/vault` or `memory.v
 | `/forge <idea>` | Full pipeline: plan → critique → build → verify → integrate → review → finish |
 | `/forge-ticket <work item id>` | Same pipeline from an Azure Boards work item. Each acceptance criterion must be traced by a check; commits mention `#id`; the PR is linked to the work item |
 | `/forge-pr` | Ready to raise: sync with main/master → build/test/lint + secret scan → push → create the PR (generated description, linked work items) → review it |
-| `/forge-address-review <PR>` | Work through a PR's open comments: one verified fix per actionable thread on the PR branch, push, then reply on every thread (fixed → Fixed, answered → Closed or left Active) |
+| `/forge-address-review <PR>` | Work through a PR's open comments: one verified fix per actionable thread on the PR branch, push, then reply on every thread (fixed → Fixed, answered → Closed or left Active). Driven by `forge advance --address`, like `/forge`; replies are posted only once the fixes are on the PR branch |
 | `/forge-ci [build id]` | Triage a failed pipeline run (logs through the pipelines tools). Build/test/lint failures become a fix run; infrastructure or flaky failures are reported, not "fixed" |
 | `/forge-deps [--min-severity high]` | Scan NuGet and npm for vulnerable packages and patch them, one upgrade per task, each verified (advisory gone, build/tests still pass) |
 | `/forge-release-notes [from] [to]` | Release notes from merged PRs, conventional commits and work-item titles (default: last tag → HEAD); a copy goes to the vault |
@@ -420,7 +420,7 @@ State is written atomically after each transition, so `/forge-resume` picks up e
 ## Development
 
 ```bash
-npm test                                   # 95 unit/integration tests (real git repos, real processes)
+npm test                                   # 97 unit/integration tests (real git repos, real processes)
 OPENCODE_BIN=$(which opencode) npm run test:e2e
 ```
 The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible API gateway and a mock Azure DevOps MCP server. It proves that:
@@ -431,6 +431,6 @@ The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible
 * `/forge-review 42` posts correctly anchored comments and a summary through the MCP tools;
 * builders' `git commit` is denied;
 * `/forge-sync` makes OpenCode's default agent load the `forge-sync` skill and sync a dirty feature branch with an updated main;
-* `/forge-address-review` plans a fix and a reply, passes the plan critic, builds and pushes on the PR branch, and replies Fixed/Closed on the threads.
+* `/forge-address-review` runs the same `advance` loop: it fetches the PR and threads through the MCP tools, plans a fix and a reply, passes the plan critic, builds and pushes on the PR branch, and replies Fixed/Closed on the threads.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.

@@ -13,6 +13,7 @@ import * as R from "./run.mjs";
 import * as V from "./review.mjs";
 import { ForgeError, readJson, readJsonIfExists } from "./util.mjs";
 import { formatValidation } from "./plan.mjs";
+import * as A from "./address.mjs";
 
 const MAX_PLAN_ROUNDS = 3;
 const MAX_CRITIQUE_ROUNDS = 2;
@@ -120,6 +121,11 @@ export async function advance(root, runId, cfg) {
       setPilot(root, runId, { question: null }); // asking was switched off since: carry on without an answer
       continue;
     }
+    if (state.status === "planning" && state.mode === "address" && !state.pilot?.addressReady) {
+      const a = addressSetup(root, runId, cfg, state, F, notes);
+      if (a) return wrap(a);
+      continue;
+    }
     if (state.status === "planning") {
       const r = planning(root, runId, cfg, state, F, notes);
       if (r) return wrap(r);
@@ -133,9 +139,11 @@ export async function advance(root, runId, cfg) {
     const i = await integrating(root, runId, cfg, F, notes);
     if (i === "again") continue;
     if (i) return wrap(i);
-    const v = reviewing(root, runId, cfg, notes);
+    const v = state.mode === "address" ? null : reviewing(root, runId, cfg, notes);
     if (v === "again") continue;
     if (v) return wrap(v);
+    const p = state.mode === "address" ? replying(root, runId, cfg, F, notes) : null;
+    if (p) return wrap(p);
     return wrap(finish(root, runId, cfg, notes));
   }
   throw new ForgeError("forge advance made no progress after 60 steps — check `forge run status`.");
@@ -459,15 +467,121 @@ async function integrating(root, runId, cfg, F, notes) {
     } else notes.push("The planner wrote no fix tasks for the failing run-level checks.");
   }
   const integration = R.integrationNeeded(root, runId, cfg);
-  if (integration.needed && !failed.length && pilot.deliveredKey !== key) {
+  // Address mode: nothing to push when the PR branch on origin already has every commit (e.g. replies only).
+  const nothingToPush = state.mode === "address" && remoteHead(root, state.branch) === G.headSha(root);
+  if (integration.needed && !failed.length && !nothingToPush && pilot.deliveredKey !== key) {
     setPilot(root, runId, { deliveredKey: key });
     return {
       phase: "deliver",
-      launch: [{ agent: "forge-integrator", prompt: `Deliver Forge run \`${runId}\` — its run-level checks already passed.` }],
+      launch: [
+        {
+          agent: "forge-integrator",
+          prompt:
+            state.mode === "address"
+              ? `Deliver Forge run \`${runId}\` (address mode) — its run-level checks already passed: push the PR branch \`${state.branch}\`.`
+              : `Deliver Forge run \`${runId}\` — its run-level checks already passed.`,
+        },
+      ],
       then: thenLaunch(runId, F),
     };
   }
   return null;
+}
+
+// ------------------------------------------------------------------ address review: PR set-up and replies
+
+/** The commit `branch` points at on origin, or null. */
+function remoteHead(root, branch) {
+  if (!branch) return null;
+  const r = G.git(root, ["ls-remote", "origin", `refs/heads/${branch}`], { allowFail: true });
+  return r.code === 0 ? (r.stdout.trim().split(/\s+/)[0] || null) : null;
+}
+
+/**
+ * Before planning an address-review run: get the PR and its threads (agent: Azure DevOps tools), then check out the
+ * PR branch and turn the threads into threads.md (CLI). Returns a step for the orchestrator, or null when ready.
+ */
+function addressSetup(root, runId, cfg, state, F, notes) {
+  const pilot = state.pilot ?? {};
+  const dir = relRunDir(root, runId);
+  const t = state.prTarget ?? { prId: state.prId };
+  const prFile = path.join(runDir(root, runId), "pr.json");
+  const threadsFile = path.join(runDir(root, runId), "threads-raw.json");
+  if (!fs.existsSync(prFile) || !fs.existsSync(threadsFile)) {
+    if (!t.repo || !t.project) {
+      return { stop: true, reason: `Cannot tell which repository PR ${t.prId} belongs to: origin is not an Azure DevOps remote. Pass the PR's URL instead of its id.` };
+    }
+    if (pilot.addressFetched) {
+      return { stop: true, reason: `The PR (${dir}/pr.json) and its threads (${dir}/threads-raw.json) were not saved. Is the Azure DevOps MCP server connected in OpenCode?` };
+    }
+    setPilot(root, runId, { addressFetched: true });
+    const target = { repositoryId: t.repo, pullRequestId: t.prId, project: t.project };
+    return {
+      phase: "fetch",
+      fetch: [
+        { tool: "repo_pull_request", args: { action: "get", ...target }, saveTo: `${dir}/pr.json` },
+        { tool: "repo_pull_request_thread", args: { action: "list", ...target }, saveTo: `${dir}/threads-raw.json` },
+      ],
+      then:
+        `Call both Azure DevOps tools in \`fetch\` in ONE message (tool names end with \`tool\`; older servers: ` +
+        `\`repo_get_pull_request_by_id\` and \`repo_list_pull_request_threads\` with the same args minus \`action\`). Then write ` +
+        `each tool's raw output, unmodified, to its \`saveTo\` file (both writes in one message), and run \`${F} advance ${runId}\`.`,
+    };
+  }
+  try {
+    A.checkoutPrBranch(root, runId);
+  } catch (e) {
+    return { stop: true, reason: e.message };
+  }
+  const th = A.importThreads(root, runId);
+  if (th.threads === 0) {
+    R.setRunStatus(root, runId, "complete", { finishedAt: new Date().toISOString() });
+    return {
+      done: true,
+      summary: { status: "nothing to address", pr: t.prId, notes: [`PR ${t.prId} has no open review threads.`] },
+      then: "Reply to the user that the PR has no open review threads, so there is nothing to address. Run no more commands.",
+    };
+  }
+  setPilot(root, runId, { addressReady: true });
+  notes.push(`PR ${t.prId}: ${th.threads} open thread(s), working on branch ${R.loadState(root, runId).branch}.`);
+  return null;
+}
+
+/** After an address-review run is built and pushed: reply on every thread (agent: Azure DevOps tool). */
+function replying(root, runId, cfg, F, notes) {
+  const state = R.loadState(root, runId);
+  const rp = state.pilot?.replies ?? {};
+  if (rp.done) return null;
+  if (rp.posting) {
+    const posted = readJsonIfExists(path.join(runDir(root, runId), "replies-posted.json"), {});
+    const failed = Object.entries(posted).filter(([, v]) => !String(v.result).startsWith("ok"));
+    notes.push(`Replied on ${Object.keys(posted).length - failed.length} of ${rp.count} thread(s)${failed.length ? `; failed: ${failed.map(([id, v]) => `${id} (${v.result})`).join(", ")}` : ""}.`);
+    setPilot(root, runId, { replies: { ...rp, posting: false, done: true } });
+    return null;
+  }
+  // Replies must never claim fixes the PR doesn't have: every commit has to be on origin first.
+  const committed = Object.values(state.tasks).some((t) => t.commit);
+  const head = G.headSha(root);
+  if (committed && remoteHead(root, state.branch) !== head) {
+    notes.push(`The fixes were not pushed to origin/${state.branch} (run-level checks failing, or the push failed), so no replies were posted. Push the branch, then run \`${F} address replies ${runId}\` and post them.`);
+    setPilot(root, runId, { replies: { done: true, skipped: "not pushed" } });
+    return null;
+  }
+  const { replies } = A.replyPayloads(root, runId);
+  if (!replies.length) {
+    setPilot(root, runId, { replies: { done: true, count: 0 } });
+    return null;
+  }
+  setPilot(root, runId, { replies: { posting: true, count: replies.length } });
+  return {
+    phase: "reply",
+    reply: replies.map((r) => ({ tool: "repo_pull_request_thread_write", threadId: r.threadId, args: r.args })),
+    then:
+      `Call the Azure DevOps tool ending with \`repo_pull_request_thread_write\` once per entry in \`reply\`, with exactly its ` +
+      `\`args\` (all calls in ONE message; older servers: \`repo_reply_to_comment\` with the same content). Never edit \`content\`. ` +
+      `Then record every result and advance in ONE shell command: \`${F} address record ${runId} <threadId> ok ; … ; ${F} advance ${runId}\` ` +
+      `(use \`failed:<short reason>\` for a call that failed).`,
+  };
 }
 
 // ------------------------------------------------------------------ reviewing
