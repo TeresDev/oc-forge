@@ -144,7 +144,8 @@ export function resolveModel(spec, { opencodeBin = process.env.FORGE_OPENCODE_BI
   if (text === undefined) {
     // Run inside the project (and set PWD, which the npm launcher uses) so project-level providers count.
     const dir = cwd ?? process.cwd();
-    const r = run(opencodeBin, ["models"], { timeout: 90_000, cwd: dir, env: { ...process.env, PWD: dir } });
+    const args = (opencodeMajor(opencodeBin) ?? 1) >= 2 ? v2Args(["models"]) : ["models"];
+    const r = run(opencodeBin, args, { timeout: 90_000, cwd: dir, env: { ...process.env, PWD: dir } });
     if (r.code !== 0) {
       throw new ForgeError(
         `Could not list models with \`${opencodeBin} models\` (${(r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`}). ` +
@@ -200,12 +201,18 @@ export function settingsBackupFile(configRoot) {
   return path.join(base, "oc-forge", "settings", name);
 }
 
+/** "1.19.6", "opencode v2.5.1", "0.0.0-dev-…" → { version, major } (the last line holds the version). */
+export function parseVersion(text) {
+  const line = String(text ?? "").trim().split(/\r?\n/).pop()?.trim() ?? "";
+  const m = line.match(/v?(\d+)\.(\d+)\.(\d+)\S*/);
+  return { version: m ? m[0].replace(/^v/, "") : line || null, major: m ? Number(m[1]) : null };
+}
+
 export function detectTarget(opencodeBin = defaultBin()) {
   const r = run(opencodeBin, ["--version"], { timeout: 30_000 });
   if (r.code !== 0) return { target: "v1", version: null };
-  const v = r.stdout.trim().split("\n").pop().trim();
-  const major = Number(v.replace(/^v/, "").split(".")[0]);
-  return { target: major >= 2 ? "v2" : "v1", version: v };
+  const { version, major } = parseVersion(r.stdout);
+  return { target: major >= 2 ? "v2" : "v1", version };
 }
 
 export function globalConfigRoot() {
@@ -333,29 +340,65 @@ function existingDefinitions(kind, name, { projectDir, dest }) {
   return found;
 }
 
+/** OpenCode's major version (1, 2, …); null when it can't be run. */
+export function opencodeMajor(bin = defaultBin()) {
+  const r = run(bin, ["--version"], { timeout: 30_000 });
+  return r.code === 0 ? parseVersion(r.stdout).major ?? 1 : null;
+}
+
+/** Arguments for an OpenCode 2.x debug command: a private server, so it reads the files as they are now. */
+const v2Args = (args) => [...args, "--standalone"];
+
 /**
- * What OpenCode itself loads for `cwd`, via `opencode debug config` and `opencode debug skill` (read-only, no side
- * effects). null when OpenCode isn't installed; { ok: false, error } when its config fails to load.
+ * What OpenCode itself loads for `cwd` (read-only, no side effects). null when OpenCode isn't installed;
+ * { ok: false, error } when its config fails to load.
+ * - 1.x: `opencode debug config` (the merged config) and `opencode debug skill`.
+ * - 2.x: `opencode debug config` lists the config sources and `opencode debug agents` the effective agents with their
+ *   permission rules. 2.x has no reliable listing of commands and skills, so those are checked on disk only.
  */
 export function opencodeView({ bin = defaultBin(), cwd = process.cwd() } = {}) {
   const opts = { cwd, env: { ...process.env, PWD: cwd }, timeout: 120_000 };
-  const c = run(bin, ["debug", "config"], opts);
+  const v2 = (opencodeMajor(bin) ?? 1) >= 2;
+  const c = run(bin, v2 ? v2Args(["debug", "config"]) : ["debug", "config"], opts);
   if (c.code === 127 && /ENOENT/.test(c.stderr)) return null;
   const firstLines = (r) => stripAnsi(r.stderr || r.stdout).trim().split("\n").slice(0, 10).join("\n") || `exit ${r.code}`;
-  if (c.code !== 0) return { ok: false, error: firstLines(c) };
-  const config = lenientJson(c.stdout);
-  if (!isPlainObject(config)) {
-    const out = stripAnsi(`${c.stdout}\n${c.stderr}`).trim();
+  const unreadable = (r, what) => {
+    const out = stripAnsi(`${r.stdout}\n${r.stderr}`).trim();
     const shown = out ? `it printed:\n${out.split(/\r?\n/).slice(0, 8).join("\n").slice(0, 800)}` : "it printed nothing";
-    return { ok: false, error: `could not read the output of \`opencode debug config\` (exit ${c.code}; ${shown})` };
+    return { ok: false, error: `could not read the output of \`opencode ${what}\` (exit ${r.code}; ${shown})` };
+  };
+  if (c.code !== 0) return { ok: false, error: firstLines(c) };
+  const parsed = lenientJson(c.stdout);
+
+  if (Array.isArray(parsed) || v2) {
+    // 2.x: [{ type: "document", path, info }, { type: "directory", path }, …]
+    if (!Array.isArray(parsed)) return unreadable(c, "debug config");
+    const sources = {};
+    for (const src of parsed) if (src?.type === "document" && src.path) sources[src.path] = src.info ?? null;
+    const a = run(bin, v2Args(["debug", "agents"]), opts);
+    if (a.code !== 0) return { ok: false, error: firstLines(a) };
+    const list = lenientJson(a.stdout);
+    if (!Array.isArray(list)) return unreadable(a, "debug agents");
+    const agents = {};
+    for (const x of list) if (x?.id) agents[x.id] = x;
+    // Agents/commands defined in the JSON files are compared through `agents`; everything else must stay the same.
+    const config = {};
+    for (const [file, info] of Object.entries(sources)) {
+      const { agent: _a, agents: _b, command: _c, commands: _d, mode: _m, ...rest } = isPlainObject(info) ? info : {};
+      config[file] = rest;
+    }
+    return { ok: true, format: "v2", config, agents, commands: {}, commandsKnown: false, skills: {}, skillsKnown: false };
   }
+
+  if (!isPlainObject(parsed)) return unreadable(c, "debug config");
+  const config = parsed;
   const s = run(bin, ["debug", "skill"], opts);
   const list = s.code === 0 ? lenientJson(s.stdout) : null;
   const skills = {};
   for (const k of Array.isArray(list) ? list : Object.values(list ?? {})) {
     if (k?.name) skills[k.name] = { location: k.location ?? null, description: k.description ?? null };
   }
-  return { ok: true, config, agents: config.agent ?? {}, commands: config.command ?? {}, skills, skillsKnown: Boolean(list) };
+  return { ok: true, format: "v1", config, agents: config.agent ?? {}, commands: config.command ?? {}, commandsKnown: true, skills, skillsKnown: Boolean(list) };
 }
 
 /** Render every agent, command and skill template into the files OpenCode will load. */
@@ -553,6 +596,7 @@ function verifyAgainst({ before, after, outputs, configRoot, skip }) {
       if (!loc) problems.push(`${label} was not loaded by OpenCode`);
       else if (path.resolve(String(loc)) !== path.resolve(configRoot, o.rel) && !isGenerated(loc)) problems.push(`${label} is overridden by ${loc}`);
     } else {
+      if (o.kind === "commands" && after.commandsKnown === false) continue;
       const def = after[o.kind][o.name];
       if (!def) problems.push(`${label} was not loaded by OpenCode`);
       else if (def.description !== o.description) problems.push(`${label} is overridden by another definition`);
@@ -563,6 +607,7 @@ function verifyAgainst({ before, after, outputs, configRoot, skip }) {
   if (stable(restBefore) !== stable(restAfter)) problems.push("OpenCode settings other than agents/commands changed");
   for (const kind of ["agents", "commands", "skills"]) {
     if (kind === "skills" && !(before.skillsKnown && after.skillsKnown)) continue;
+    if (kind === "commands" && (before.commandsKnown === false || after.commandsKnown === false)) continue;
     for (const [name, def] of Object.entries(before[kind])) {
       if (ours[kind].has(name)) continue;
       if (!(name in after[kind])) problems.push(`your ${SINGULAR[kind]} "${name}" is no longer loaded`);
@@ -598,9 +643,12 @@ export function install(opts = {}) {
 
 /** Is OpenCode applying Forge's permission rules? (the builder's `git push*` deny must be in its effective rules) */
 export function forgeRulesEnforced({ bin = defaultBin(), cwd = process.cwd() } = {}) {
-  const r = run(bin, ["debug", "agent", "forge-builder"], { cwd, env: { ...process.env, PWD: cwd }, timeout: 120_000 });
+  const v2 = (opencodeMajor(bin) ?? 1) >= 2;
+  const opts = { cwd, env: { ...process.env, PWD: cwd }, timeout: 120_000 };
+  const r = v2 ? run(bin, v2Args(["debug", "agents"]), opts) : run(bin, ["debug", "agent", "forge-builder"], opts);
   if (r.code !== 0) return null;
-  const d = lenientJson(r.stdout);
+  const parsed = lenientJson(r.stdout);
+  const d = v2 && Array.isArray(parsed) ? parsed.find((x) => x?.id === "forge-builder") : parsed;
   if (!d) return null;
   const rules = d.permission ?? d.permissions ?? [];
   return (Array.isArray(rules) ? rules : [rules]).some((x) => {
@@ -877,14 +925,14 @@ export function doctor({ root, home = FORGE_HOME }) {
     const view = opencodeView({ bin, cwd: root ?? process.cwd() });
     if (view && !view.ok) fail(`OpenCode cannot load its configuration here:\n${view.error}`);
     else if (view && manifest) {
-      const names = manifest.files.filter((f) => !f.startsWith("skills/")).map((f) => f.split("/"));
+      const names = manifest.files.filter((f) => !f.startsWith("skills/") && (view.commandsKnown !== false || !f.startsWith("commands/"))).map((f) => f.split("/"));
       const missing = names.filter(([kind, file]) => !(file.replace(/\.md$/, "") in view[kind]));
-      missing.length ? fail(`OpenCode does not load: ${missing.map((x) => x.join("/")).join(", ")}`) : pass("OpenCode loads its configuration, including every Forge agent and command");
+      missing.length ? fail(`OpenCode does not load: ${missing.map((x) => x.join("/")).join(", ")}`) : pass(`OpenCode loads its configuration, including every Forge agent${view.commandsKnown === false ? "" : " and command"}`);
       const enforced = forgeRulesEnforced({ bin, cwd: root ?? process.cwd() });
       if (enforced === false) fail(`OpenCode does not apply Forge's permission rules (${manifest.target} format) — reinstall with \`oc-forge install\` (auto-detects the format)`);
       else if (enforced) pass(`OpenCode applies Forge's permission rules (${manifest.target} format)`);
     }
-    const mcp = run(bin, ["mcp", "list"], { timeout: 60_000, cwd: root ?? process.cwd() });
+    const mcp = run(bin, (opencodeMajor(bin) ?? 1) >= 2 ? v2Args(["mcp", "list"]) : ["mcp", "list"], { timeout: 60_000, cwd: root ?? process.cwd() });
     const text = `${mcp.stdout}\n${mcp.stderr}`;
     if (mcp.code === 0 && /azure|devops|\bado\b/i.test(text)) pass("an Azure DevOps MCP server is configured in OpenCode");
     else warn("could not confirm an Azure DevOps MCP server in `opencode mcp list` — PR comments need one");

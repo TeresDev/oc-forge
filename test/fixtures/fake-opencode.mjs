@@ -8,7 +8,17 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const args = process.argv.slice(2).join(" ");
+//   FAKE_OC_VERSION=2         behave like OpenCode 2.x: `opencode v2.5.1`, `debug config` lists config sources,
+//                             `debug agents` lists agents, no `debug skill`; every command needs --standalone here
+let args = process.argv.slice(2).join(" ");
+const V2 = process.env.FAKE_OC_VERSION === "2";
+if (V2 && args !== "--version") {
+  if (!/ --standalone$/.test(args)) {
+    console.error("Error: Server process exited with code 1");
+    process.exit(1);
+  }
+  args = args.replace(/ --standalone$/, "");
+}
 const cwd = process.env.PWD || process.cwd();
 const fm = (file) => {
   const m = fs.readFileSync(file, "utf8").match(/^---\n([\s\S]*?)\n---/);
@@ -17,7 +27,37 @@ const fm = (file) => {
 };
 const mdDir = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".md")) : []);
 
-if (args === "--version") console.log("1.19.6");
+const broken = () => process.env.FAKE_OC_BROKEN || (process.env.FAKE_OC_BREAK_ON && fs.existsSync(path.join(cwd, process.env.FAKE_OC_BREAK_ON)));
+const v2Rules = (text) => [...text.matchAll(/- \{ action: "([^"]+)", resource: ("(?:[^"\\]|\\.)*"), effect: "([^"]+)" \}/g)].map((m) => ({ action: m[1], resource: JSON.parse(m[2]), effect: m[3] }));
+
+if (V2 && args === "--version") console.log("opencode v2.5.1");
+else if (V2 && args === "debug config") {
+  if (broken()) {
+    console.error("Error: Configuration is invalid at somewhere");
+    process.exit(1);
+  }
+  const out = [{ type: "document", path: path.join(process.env.HOME || "/home/t", ".config/opencode/opencode.jsonc"), info: { $schema: "https://opencode.ai/config.json" } }];
+  for (const f of ["opencode.json", "opencode.jsonc"]) {
+    const file = path.join(cwd, f);
+    if (fs.existsSync(file)) out.push({ type: "document", path: file, info: JSON.parse(fs.readFileSync(file, "utf8").replace(/^\s*\/\/.*$/gm, "")) });
+  }
+  if (fs.existsSync(path.join(cwd, ".opencode"))) out.push({ type: "directory", path: path.join(cwd, ".opencode") });
+  console.log(JSON.stringify(out, null, 2));
+} else if (V2 && args === "debug agents") {
+  if (broken()) process.exit(1);
+  const base = [{ action: "*", resource: "*", effect: "allow" }];
+  const list = [{ id: "build", name: "Build", description: "The default agent.", mode: "primary", hidden: false, permissions: base }];
+  const json = path.join(cwd, "opencode.json");
+  if (fs.existsSync(json)) for (const [id, a] of Object.entries(JSON.parse(fs.readFileSync(json, "utf8")).agent ?? {})) list.push({ id, name: id, description: a.description, mode: "all", permissions: base });
+  for (const f of mdDir(path.join(cwd, ".opencode/agents"))) {
+    const text = fs.readFileSync(path.join(cwd, ".opencode/agents", f), "utf8");
+    // 2.x reads both formats; FAKE_OC_FORMAT=v1 simulates a build that ignores `permissions:` arrays.
+    const rules = (process.env.FAKE_OC_FORMAT || "v2") === "v2" ? v2Rules(text) : [];
+    list.push({ id: f.slice(0, -3), name: f.slice(0, -3), description: fm(path.join(cwd, ".opencode/agents", f)).description, mode: "subagent", permissions: [...base, ...rules] });
+  }
+  if (process.env.FAKE_OC_EXTRA_AGENT) list.push({ id: process.env.FAKE_OC_EXTRA_AGENT, description: "org agent", permissions: base });
+  console.log(JSON.stringify(list, null, 2));
+} else if (args === "--version") console.log("1.19.6");
 else if (args === "models") console.log("gateway/gpt-6-luna\nanthropic/claude-opus-5-5");
 else if (args === "debug config") {
   if (process.env.FAKE_OC_BROKEN || (process.env.FAKE_OC_BREAK_ON && fs.existsSync(path.join(cwd, process.env.FAKE_OC_BREAK_ON)))) {

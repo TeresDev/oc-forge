@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { install, parseJsonc, reconfigureModels, resolveModel, settingsBackupFile, uninstall } from "../forge/lib/install.mjs";
+import { doctor, install, opencodeView, parseJsonc, parseVersion, reconfigureModels, resolveModel, settingsBackupFile, uninstall } from "../forge/lib/install.mjs";
 import { git, makeRepo, REPO, tmpDir } from "./helpers.mjs";
 
 // Keep these tests away from the real machine: global OpenCode config, home folder, state, and the real binary.
@@ -260,6 +260,62 @@ test("permission rules must be enforced: auto picks the format OpenCode applies;
   // The normal case: v1 applied, auto stays on v1.
   const dir = makeRepo();
   assert.equal(install({ dir, model: "gw/luna", opencodeBin: FAKE_OC }).target, "v1");
+});
+
+test("OpenCode version strings: 1.x, 2.x (`opencode v2.5.1`) and dev builds", () => {
+  assert.deepEqual(parseVersion("1.19.6\n"), { version: "1.19.6", major: 1 });
+  assert.deepEqual(parseVersion("opencode v2.5.1\r\n"), { version: "2.5.1", major: 2 });
+  assert.equal(parseVersion("0.0.0-dev-202611170722").major, 0);
+});
+
+test("OpenCode 2.x: reads config sources and agents, installs the v2 format, verifies, rolls back, uninstalls", () => {
+  const env = (k, v) => (v === undefined ? delete process.env[k] : (process.env[k] = v));
+  env("FAKE_OC_VERSION", "2");
+  try {
+    const dir = makeRepo();
+    // A user config like the one on a work laptop: JSONC with a comment and a v2 permissions array.
+    fs.writeFileSync(path.join(dir, "opencode.jsonc"), '{\n  "$schema": "https://opencode.ai/config.json",\n  // mine\n  "permissions": [{}]\n}\n');
+    const view = opencodeView({ bin: FAKE_OC, cwd: dir });
+    assert.equal(view.ok, true, view.error);
+    assert.equal(view.format, "v2");
+    assert.ok("build" in view.agents);
+    const before = fs.readdirSync(dir).sort();
+
+    // A file OpenCode rejects → rolled back, nothing left behind.
+    env("FAKE_OC_BREAK_ON", ".opencode/agents/forge-builder.md");
+    assert.throws(() => install({ dir, model: "gw/luna", opencodeBin: FAKE_OC }), /rolled back[\s\S]*can no longer load/);
+    env("FAKE_OC_BREAK_ON");
+    assert.deepEqual(fs.readdirSync(dir).sort(), before);
+
+    // An agent from somewhere the installer can't see still counts as a clash.
+    env("FAKE_OC_EXTRA_AGENT", "forge-shipper");
+    assert.throws(() => install({ dir, model: "gw/luna", opencodeBin: FAKE_OC }), /agent "forge-shipper": your OpenCode configuration/);
+    env("FAKE_OC_EXTRA_AGENT");
+
+    const m = install({ dir, model: "gw/luna", opencodeBin: FAKE_OC });
+    assert.equal(m.target, "v2");
+    assert.equal(m.opencodeVersion, "2.5.1");
+    assert.equal(m.checked, "opencode");
+    assert.match(read(path.join(dir, ".opencode/agents/forge-builder.md")), /\npermissions:\n[\s\S]*action: "shell", resource: "git push\*", effect: "deny"/);
+    assert.match(read(path.join(dir, ".opencode/commands/forge.md")), /\nsubagent: false\n/);
+    env("FORGE_OPENCODE_BIN", FAKE_OC);
+    const d = doctor({ root: dir, home: path.join(dir, ".opencode/forge") });
+    env("FORGE_OPENCODE_BIN");
+    assert.match(d.text, /OpenCode loads its configuration, including every Forge agent\n/);
+    assert.match(d.text, /OpenCode applies Forge's permission rules \(v2 format\)/);
+    uninstall({ dir });
+    assert.deepEqual(fs.readdirSync(dir).sort(), before);
+
+    // A 2.x build that ignores `permissions:` arrays: v2 rolls back, auto falls back to the v1 format.
+    env("FAKE_OC_FORMAT", "v1");
+    assert.throws(() => install({ dir, target: "v2", model: "gw/luna", opencodeBin: FAKE_OC }), /does not apply their permission rules in the v2 format/);
+  } finally {
+    env("FAKE_OC_VERSION");
+    env("FAKE_OC_FORMAT");
+    env("FAKE_OC_BREAK_ON");
+    env("FAKE_OC_EXTRA_AGENT");
+    env("FORGE_OPENCODE_BIN");
+  }
 });
 
 test("oc-forge CLI: render-check and help", () => {

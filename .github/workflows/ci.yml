@@ -42,3 +42,11 @@ jobs:
           node-version: 22
       - run: npm install -g opencode-ai@1.19.6
       - run: node test/windows-smoke.mjs
+      - name: OpenCode 2.x (GitHub release build)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-windows-x64.zip -OutFile oc2.zip
+          Expand-Archive oc2.zip -DestinationPath oc2
+          $exe = (Get-ChildItem -Recurse oc2 -Filter opencode.exe | Select-Object -First 1).FullName
+          $env:FORGE_OPENCODE_BIN = $exe
+          node test/windows-smoke.mjs
