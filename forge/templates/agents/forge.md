@@ -3,6 +3,7 @@
   "description": "Forge orchestrator: turns an idea, an Azure Boards work item, a failed CI build or a dependency scan into verified, committed, reviewed code by running Forge's single-purpose subagents through plan -> critique -> build -> verify -> integrate -> review.",
   "mode": "primary",
   "model": "worker",
+  "ado": true,
   "color": "#38BDF8",
   "permission": {
     "edit": { "*": "deny", ".forge/**": "allow" },

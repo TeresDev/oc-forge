@@ -98,6 +98,7 @@ CONFIG
   forge guide [debugging|tdd|verification]   Forge's working guides (for Forge's agents; list them with no name)
   forge doctor
   forge models [--model provider/model] [--planner provider/model|inherit]   re-render agents
+  forge ado [--via mcp|skills] [--skill name[,name]]   show / change how Forge reaches Azure DevOps (re-renders agents)
 
 Add --json to most commands for machine-readable output.`;
 
@@ -546,6 +547,17 @@ async function main(argv) {
     case "models": {
       const { reconfigureModels } = await import("../lib/install.mjs");
       return out(reconfigureModels({ home: FORGE_HOME, model: str(flags.model), planner: str(flags.planner) }));
+    }
+    case "ado": {
+      const { reconfigureModels, adoSettings, findAdoSkills, readManifest } = await import("../lib/install.mjs");
+      const { readJsonIfExists } = await import("../lib/util.mjs");
+      const skills = str(flags.skill)?.split(",").map((x) => x.trim()).filter(Boolean);
+      if (str(flags.via) || skills) {
+        return out(reconfigureModels({ home: FORGE_HOME, ado: { ...(str(flags.via) ? { via: str(flags.via) } : {}), ...(skills ? { skills } : {}) } }));
+      }
+      const projectDir = readManifest(FORGE_HOME)?.projectDir ?? root;
+      const ado = adoSettings(readJsonIfExists(path.join(FORGE_HOME, "forge.json"), {}), projectDir);
+      return out({ ...ado, detectedSkills: findAdoSkills(projectDir).map((k) => ({ name: k.name, description: k.description, file: k.file })) });
     }
     default:
       throw new ForgeError(`Unknown command "${pos.join(" ")}". Run \`forge help\`.`);

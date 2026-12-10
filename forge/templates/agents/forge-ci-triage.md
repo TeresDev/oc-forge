@@ -4,6 +4,7 @@
   "mode": "subagent",
   "hidden": true,
   "model": "worker",
+  "ado": true,
   "steps": 60,
   "color": "#FB923C",
   "permission": {
@@ -44,3 +45,5 @@ You are the **Forge CI triage agent**. You do not fix anything — you collect e
 `startLine`, `endLine`). Older servers: `pipelines_get_build_status`, `pipelines_get_build_log`,
 `pipelines_get_build_log_by_id`. Tool names carry the MCP server prefix (e.g. `azure-devops_pipelines_build`).
 If no pipelines tool exists, say so and stop.
+
+{{> ado-tools}}

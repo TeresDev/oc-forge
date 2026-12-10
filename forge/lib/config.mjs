@@ -153,6 +153,15 @@ export const DEFAULTS = Object.freeze({
     createPullRequest: false,
     targetBranch: null,
   },
+  azureDevOps: {
+    // How Forge's agents reach Azure DevOps: "mcp" (an Azure DevOps MCP server in OpenCode) or "skills" (your own
+    // CLI skills in OpenCode, e.g. wrapping the `az` CLI). Change with `forge ado --via skills|mcp` (re-renders agents).
+    via: "mcp",
+    // skills mode: the skill names to use. [] = any installed skill whose name or description mentions Azure DevOps.
+    skills: [],
+    // skills mode: shell commands the Azure DevOps-facing Forge agents may run for those skills (builders never can).
+    commands: ["az *"],
+  },
 });
 
 export function projectConfigPath(root) {

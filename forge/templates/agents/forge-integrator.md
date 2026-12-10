@@ -4,6 +4,7 @@
   "mode": "subagent",
   "hidden": true,
   "model": "worker",
+  "ado": true,
   "steps": 50,
   "color": "#14B8A6",
   "permission": {

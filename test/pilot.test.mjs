@@ -281,7 +281,7 @@ test("generated files are in scope and committed with the task, however many the
 // ------------------------------------------------------------------ address review
 
 /** An address-review run driven up to the integrator's push: a clone of a local "origin" with PR branch feature/sum. */
-function addressRunToPush() {
+function addressRunToPush({ skills = false } = {}) {
   const seed = makeRepo({ "src/sum.js": SUM });
   const origin = path.join(path.dirname(seed), `origin-${path.basename(seed)}.git`);
   git(seed, "init", "-q", "--bare", "-b", "main", origin);
@@ -289,7 +289,7 @@ function addressRunToPush() {
   git(seed, "push", "-q", "origin", "main", "main:feature/sum");
   const dir = `${seed}-me`;
   git(path.dirname(seed), "clone", "-q", origin, dir);
-  fs.writeFileSync(path.join(dir, "forge.json"), JSON.stringify({ plan: { critique: "never" } }));
+  fs.writeFileSync(path.join(dir, "forge.json"), JSON.stringify({ plan: { critique: "never" }, ...(skills ? { azureDevOps: { via: "skills" } } : {}) }));
   git(dir, "add", "forge.json");
   git(dir, "commit", "-qm", "config");
   git(dir, "push", "-q", "origin", "HEAD:feature/sum");
@@ -307,6 +307,11 @@ function addressRunToPush() {
     ["repo_pull_request", { action: "get", repositoryId: "r", pullRequestId: 77, project: "P" }],
     ["repo_pull_request_thread", { action: "list", repositoryId: "r", pullRequestId: 77, project: "P" }],
   ]);
+  if (skills) {
+    assert.match(r.then, /Azure DevOps CLI skill[\s\S]*no Azure DevOps MCP server[\s\S]*raw JSON output[\s\S]*saveTo/);
+    assert.doesNotMatch(r.then, /older servers/);
+    assert.deepEqual(r.fetch.map((f) => f.op), ["get the pull request", "list the pull request's comment threads"]);
+  } else assert.match(r.then, /Call both Azure DevOps tools/);
   fs.writeFileSync(path.join(runDir, "pr.json"), JSON.stringify({ pullRequestId: 77, title: "Sum", sourceRefName: "refs/heads/feature/sum", targetRefName: "refs/heads/main", repository: { id: "repo-guid", name: "r", project: { name: "P" } } }));
   fs.writeFileSync(path.join(runDir, "threads-raw.json"), JSON.stringify([
     { id: 1, status: "active", threadContext: { filePath: "/src/sum.js", rightFileStart: { line: 2 } }, comments: [{ id: 1, author: { displayName: "Ana" }, content: "Reject non-numbers.", commentType: "text" }] },
@@ -361,4 +366,13 @@ test("advance --address never posts replies for fixes that are not on origin", (
   assert.equal(r.done, true);
   assert.equal(r.phase, undefined);
   assert.ok(r.summary.notes.some((n) => /were not pushed to origin\/feature\/sum[\s\S]*no replies were posted/.test(n)));
+});
+
+test("advance --address with azureDevOps.via = skills: the same flow, told to use the user's CLI skill, never MCP tools", () => {
+  const { dir, runId } = addressRunToPush({ skills: true });
+  git(dir, "push", "-q", "origin", "feature/sum");
+  const r = advance(dir, runId);
+  assert.equal(r.phase, "reply");
+  assert.match(r.then, /Azure DevOps CLI skill[\s\S]*reply on thread `threadId`[\s\S]*exactly `args.content`[\s\S]*address record/);
+  assert.doesNotMatch(r.then, /repo_pull_request_thread_write|older servers/);
 });

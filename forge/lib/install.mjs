@@ -101,8 +101,28 @@ function permissionYaml(perm, target, vars, partials) {
   return lines;
 }
 
-export function renderAgent(tpl, { target, vars, partials, models }) {
-  const { meta, body } = tpl;
+/**
+ * Shell rules for an Azure DevOps-facing agent in skills mode: allow the skills' commands (default `az *`) but never
+ * deletions. Other agents get nothing (and builders deny `az *` in their own template).
+ */
+export function adoShellRules(ado) {
+  if (ado?.via !== "skills") return {};
+  const rules = {};
+  for (const c of ado.commands ?? []) rules[c] = "allow";
+  if ((ado.commands ?? []).some((c) => /^az\b/.test(c))) {
+    rules["az * delete*"] = "deny";
+    rules["az devops invoke*DELETE*"] = "deny";
+    rules["az devops invoke*delete*"] = "deny";
+  }
+  return rules;
+}
+
+export function renderAgent(tpl, { target, vars, partials, models, ado }) {
+  const { meta: rawMeta, body } = tpl;
+  const extra = rawMeta.ado ? adoShellRules(ado) : {};
+  const meta = Object.keys(extra).length
+    ? { ...rawMeta, permission: { ...rawMeta.permission, bash: { ...(typeof rawMeta.permission?.bash === "object" ? rawMeta.permission.bash : { "*": rawMeta.permission?.bash ?? "deny" }), ...extra } } }
+    : rawMeta;
   const fm = ["---", `${GENERATED_MARK} — edit forge.json and run \`forge models\` instead of editing this file`];
   fm.push(`description: ${q(meta.description)}`);
   fm.push(`mode: ${meta.mode}`);
@@ -413,9 +433,55 @@ export function opencodeView({ bin = defaultBin(), cwd = process.cwd() } = {}) {
 }
 
 /** Render every agent, command and skill template into the files OpenCode will load. */
-function buildOutputs({ templatesDir, target, configRoot, scope, projectDir, models }) {
+/** The Azure DevOps settings from a forge.json object, with defaults. */
+export function adoSettings(userCfg = {}, projectDir = null) {
+  // Same precedence as the runtime (loadConfig): defaults < Forge's install forge.json < the repository's forge.json.
+  const project = projectDir ? readJsonIfExists(path.join(projectDir, "forge.json"), {}) : {};
+  return deepMerge(deepMerge(structuredClone(DEFAULTS.azureDevOps), userCfg.azureDevOps ?? {}), project.azureDevOps ?? {});
+}
+
+/**
+ * Installed skills that look like Azure DevOps skills (name or description mentions Azure DevOps / ADO / az),
+ * from the places OpenCode loads skills. Forge's own skills are skipped.
+ */
+export function findAdoSkills(projectDir) {
+  const home = os.homedir();
+  const dirs = [
+    ...(projectDir ? [".opencode/skills", ".opencode/skill", ".claude/skills", ".agents/skills"].map((d) => path.join(projectDir, d)) : []),
+    path.join(globalConfigRoot(), "skills"),
+    path.join(globalConfigRoot(), "skill"),
+    path.join(home, ".claude", "skills"),
+    path.join(home, ".agents", "skills"),
+  ];
+  const found = new Map();
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir)) {
+      const file = path.join(dir, entry, "SKILL.md");
+      if (!fs.existsSync(file) || entry.startsWith("forge-")) continue;
+      const fmText = fs.readFileSync(file, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+      const field = (k) => fmText.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^["']|["']$/g, "") ?? "";
+      const name = field("name") || entry;
+      const description = field("description");
+      if (/azure|devops|\bado\b|\baz\b/i.test(`${name} ${description}`) && !found.has(name)) found.set(name, { name, description, file });
+    }
+  }
+  return [...found.values()];
+}
+
+function adoSkillsText(ado, projectDir) {
+  if (ado.via !== "skills") return "";
+  if (ado.skills?.length) return `Use the skill${ado.skills.length > 1 ? "s" : ""} ${ado.skills.map((n) => `\`${n}\``).join(", ")}.`;
+  const found = findAdoSkills(projectDir);
+  if (found.length) return `Installed Azure DevOps skills: ${found.map((k) => `\`${k.name}\`${k.description ? ` (${k.description.slice(0, 120)})` : ""}`).join("; ")}.`;
+  return "Use the installed skill whose name or description mentions Azure DevOps.";
+}
+
+function buildOutputs({ templatesDir, target, configRoot, scope, projectDir, models, ado = adoSettings() }) {
   const partials = loadPartials(templatesDir);
+  if (ado.via === "skills") partials["ado-tools"] = partials["ado-tools-skills"];
   const vars = {
+    ADO_SKILLS: adoSkillsText(ado, projectDir),
     FORGE: forgeCommand(configRoot, scope, projectDir ?? process.cwd()),
     SUBAGENT_TOOL: target === "v1" ? "task" : "subagent",
     SUBAGENT_HOWTO: SUBAGENT_HOWTO[target],
@@ -427,7 +493,7 @@ function buildOutputs({ templatesDir, target, configRoot, scope, projectDir, mod
   const md = (sub) => fs.readdirSync(path.join(templatesDir, sub)).filter((x) => x.endsWith(".md")).sort();
   for (const f of md("agents")) {
     const tpl = parseTemplate(fs.readFileSync(path.join(templatesDir, "agents", f), "utf8"), f);
-    out.push({ kind: "agents", name: f.slice(0, -3), rel: `agents/${f}`, description: tpl.meta.description, content: renderAgent(tpl, { target, vars, partials, models }) });
+    out.push({ kind: "agents", name: f.slice(0, -3), rel: `agents/${f}`, description: tpl.meta.description, content: renderAgent(tpl, { target, vars, partials, models, ado }) });
   }
   for (const f of md("commands")) {
     const tpl = parseTemplate(fs.readFileSync(path.join(templatesDir, "commands", f), "utf8"), f);
@@ -696,7 +762,12 @@ function installOnce(opts) {
     default: resolveModel(models.default, { listing: opts.listing, cwd: projectDir }),
     planner: resolveModel(models.planner, { listing: opts.listing, cwd: projectDir }),
   };
-  const outputs = buildOutputs({ templatesDir: path.join(source, "templates"), target, configRoot, scope, projectDir, models: resolved });
+  if (opts.adoVia || opts.adoSkills) {
+    if (opts.adoVia && !["mcp", "skills"].includes(opts.adoVia)) throw new ForgeError("--ado must be mcp or skills.");
+    userCfg.azureDevOps = { ...(userCfg.azureDevOps ?? {}), ...(opts.adoVia ? { via: opts.adoVia } : {}), ...(opts.adoSkills ? { skills: opts.adoSkills } : {}) };
+  }
+  const ado = adoSettings(userCfg, scope === "project" ? projectDir : null);
+  const outputs = buildOutputs({ templatesDir: path.join(source, "templates"), target, configRoot, scope, projectDir, models: resolved, ado });
 
   const verifyCwd = scope === "project" ? projectDir : process.cwd();
   const verify = opts.verify !== false;
@@ -806,17 +877,22 @@ function namesOf(rels) {
 }
 
 /** Change the worker/planner model of an existing install and re-render the agent files (same safety checks). */
-export function reconfigureModels({ home = FORGE_HOME, model, planner, listing, opencodeBin, verify = true } = {}) {
+export function reconfigureModels({ home = FORGE_HOME, model, planner, ado: adoChange, listing, opencodeBin, verify = true } = {}) {
   const manifest = readJsonIfExists(path.join(home, MANIFEST));
   if (!manifest) throw new ForgeError(`No install manifest in ${home}. Install with \`oc-forge install\` first.`);
   const cfgFile = path.join(home, "forge.json");
   const userCfg = readJsonIfExists(cfgFile, {});
+  if (adoChange) {
+    if (adoChange.via && !["mcp", "skills"].includes(adoChange.via)) throw new ForgeError("--via must be mcp or skills.");
+    userCfg.azureDevOps = { ...(userCfg.azureDevOps ?? {}), ...adoChange };
+  }
+  const ado = adoSettings(userCfg, manifest.projectDir);
   const models = deepMerge({ ...DEFAULTS.models }, userCfg.models ?? {});
   if (model) models.default = model;
   if (planner) models.planner = planner;
   const cwd = manifest.projectDir ?? process.cwd();
   const resolved = { default: resolveModel(models.default, { listing, cwd }), planner: resolveModel(models.planner, { listing, cwd }) };
-  const outputs = buildOutputs({ templatesDir: path.join(home, "templates"), target: manifest.target, configRoot: manifest.configRoot, scope: manifest.scope, projectDir: manifest.projectDir, models: resolved });
+  const outputs = buildOutputs({ templatesDir: path.join(home, "templates"), target: manifest.target, configRoot: manifest.configRoot, scope: manifest.scope, projectDir: manifest.projectDir, models: resolved, ado });
   for (const o of outputs) {
     const dest = path.join(manifest.configRoot, o.rel);
     if (fs.existsSync(dest) && !isGenerated(dest)) throw new ForgeError(`${dest} was not created by oc-forge; not touching it.`);
@@ -831,15 +907,15 @@ export function reconfigureModels({ home = FORGE_HOME, model, planner, listing, 
     tx.write(path.join(home, MANIFEST), `${JSON.stringify({ ...manifest, models: resolved, configured: models, files: outputs.map((o) => o.rel), updatedAt: new Date().toISOString() }, null, 2)}\n`);
     if (before?.ok) {
       const problems = verifyAgainst({ before, after: opencodeView({ bin, cwd }), outputs, configRoot: manifest.configRoot, skip: namesOf([]) });
-      if (problems.length) throw new ForgeError(`Model change rolled back — nothing changed. OpenCode's check found:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
-      if (forgeRulesEnforced({ bin, cwd }) === false) throw new ForgeError("Model change rolled back — OpenCode no longer applies Forge's permission rules.");
+      if (problems.length) throw new ForgeError(`Change rolled back — nothing changed. OpenCode's check found:\n${problems.map((p) => `  - ${p}`).join("\n")}`);
+      if (forgeRulesEnforced({ bin, cwd }) === false) throw new ForgeError("Change rolled back — OpenCode no longer applies Forge's permission rules.");
     }
     tx.commit();
   } catch (e) {
     tx.rollback();
     throw e;
   }
-  return { models: resolved, configured: models, files: outputs.length, note: "Restart OpenCode to pick up the new agent files." };
+  return { models: resolved, configured: models, azureDevOps: ado, files: outputs.length, note: "Restart OpenCode to pick up the new agent files." };
 }
 
 export function uninstall({ scope = "project", dir = process.cwd() } = {}) {
@@ -944,10 +1020,26 @@ export function doctor({ root, home = FORGE_HOME }) {
       if (enforced === false) fail(`OpenCode does not apply Forge's permission rules (${manifest.target} format) — reinstall with \`oc-forge install\` (auto-detects the format)`);
       else if (enforced) pass(`OpenCode applies Forge's permission rules (${manifest.target} format)`);
     }
-    const mcp = run(bin, (opencodeMajor(bin) ?? 1) >= 2 ? v2Args(["mcp", "list"]) : ["mcp", "list"], { timeout: 60_000, cwd: root ?? process.cwd() });
-    const text = `${mcp.stdout}\n${mcp.stderr}`;
-    if (mcp.code === 0 && /azure|devops|\bado\b/i.test(text)) pass("an Azure DevOps MCP server is configured in OpenCode");
-    else warn("could not confirm an Azure DevOps MCP server in `opencode mcp list` — PR comments need one");
+    const ado = adoSettings(readJsonIfExists(path.join(home, "forge.json"), {}), manifest?.projectDir ?? root);
+    if (ado.via === "skills") {
+      const found = findAdoSkills(manifest?.projectDir ?? root);
+      const wanted = ado.skills?.length ? ado.skills : null;
+      const missing = wanted ? wanted.filter((n) => !found.some((k) => k.name === n)) : [];
+      if (wanted && !missing.length) pass(`Azure DevOps through skills: ${wanted.join(", ")}`);
+      else if (wanted) warn(`Azure DevOps skills not found where Forge looks (${missing.join(", ")}) — fine if OpenCode loads them from elsewhere`);
+      else if (found.length) pass(`Azure DevOps through skills: ${found.map((k) => k.name).join(", ")} (detected)`);
+      else warn("Azure DevOps is set to skills, but no installed skill mentions Azure DevOps — name yours with `forge ado --skill <name>`");
+      if ((ado.commands ?? []).some((c) => /^az\b/.test(c))) {
+        const az = run("az", ["--version"], { timeout: 60_000 });
+        az.code === 0 ? pass(`az CLI: ${az.stdout.split(/\r?\n/)[0].trim()}`) : warn("`az` (Azure CLI) not found on PATH — the Azure DevOps skills need it");
+      }
+      pass(`Azure DevOps agents may run: ${(ado.commands ?? []).join(", ") || "(nothing)"} (never deletions)`);
+    } else {
+      const mcp = run(bin, (opencodeMajor(bin) ?? 1) >= 2 ? v2Args(["mcp", "list"]) : ["mcp", "list"], { timeout: 60_000, cwd: root ?? process.cwd() });
+      const text = `${mcp.stdout}\n${mcp.stderr}`;
+      if (mcp.code === 0 && /azure|devops|\bado\b/i.test(text)) pass("an Azure DevOps MCP server is configured in OpenCode");
+      else warn("could not confirm an Azure DevOps MCP server in `opencode mcp list` — PR comments need one (or use your own CLI skills: `forge ado --via skills`)");
+    }
   }
   return { ok, text: lines.join("\n") };
 }

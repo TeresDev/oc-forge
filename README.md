@@ -67,7 +67,7 @@ Optional, only for the features that use them:
 
 | Optional | Used by | Without it |
 |---|---|---|
-| **Azure DevOps MCP server** in OpenCode (Microsoft's `@azure-devops/mcp`) | PR comments (`/forge-review`), finding/creating PRs, `/forge-ticket`, `/forge-ci`, `/forge-wiki`, `/forge-address-review` | Everything else works; reviews are written to `.forge/reviews/` for you to post |
+| **Azure DevOps access** in OpenCode: an MCP server (Microsoft's `@azure-devops/mcp`) **or** your own CLI skills (e.g. wrapping `az`) | PR comments (`/forge-review`), finding/creating PRs, `/forge-ticket`, `/forge-ci`, `/forge-wiki`, `/forge-address-review` | Everything else works; reviews are written to `.forge/reviews/` for you to post |
 | **Obsidian vault** (company Confluence notes, past OpenCode sessions) | Team memory: planner briefings, reviewer context, `/forge-memory` | Forge plans from the repository alone |
 
 Don't have them yet?
@@ -164,8 +164,25 @@ git branches, and `.forge/` (run records, git-excluded) can be deleted by hand.
 
 ### Optional: Azure DevOps
 
-Forge talks to Azure DevOps through an MCP server you configure in OpenCode; it never edits your `opencode.json` for
-you. With Microsoft's server, add this to `opencode.json` (in the repository or `~/.config/opencode/`):
+Forge reaches Azure DevOps one of two ways. It never edits your `opencode.json` for you.
+
+**A. Your own CLI skills** (no MCP server). If your team already has OpenCode skills for Azure DevOps — for example
+ones that run the `az` CLI — install with:
+
+```bash
+node <oc-forge>/bin/oc-forge.mjs install --ado skills                     # uses any skill that mentions Azure DevOps
+node <oc-forge>/bin/oc-forge.mjs install --ado skills --ado-skill ado-prs  # or name yours (comma-separated)
+```
+Already installed? Switch without reinstalling, from the repository:
+`node .opencode/forge/bin/forge.mjs ado --via skills` (`forge ado` alone shows the setting and the skills it found;
+`--via mcp` switches back). Forge's agents are then told to load your skill for every Azure DevOps step (get a PR,
+list/post/reply to threads, create a PR, work items, builds, wiki) and save the raw JSON it prints. The Azure
+DevOps-facing agents (orchestrator, reviewer, integrator, address, CI triage, docs, shipper) may run `az …` — never
+`az … delete` — and the builders may not run `az` at all. If your skills run something other than `az`, add it to
+`azureDevOps.commands` in `forge.json` (see [docs/CONFIG.md](docs/CONFIG.md)) and run `forge ado --via skills` again.
+`doctor` checks the skill is found and `az` is on PATH.
+
+**B. An MCP server.** With Microsoft's server, add this to `opencode.json` (in the repository or `~/.config/opencode/`):
 
 ```json
 {

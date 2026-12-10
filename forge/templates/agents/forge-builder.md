@@ -22,6 +22,7 @@
     },
     "bash": {
       "*": "allow",
+      "az *": "deny",
       "git commit*": "deny",
       "git push*": "deny",
       "git checkout*": "deny",

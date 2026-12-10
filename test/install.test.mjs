@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { doctor, install, opencodeView, parseJsonc, parseVersion, reconfigureModels, resolveModel, settingsBackupFile, uninstall } from "../forge/lib/install.mjs";
+import { doctor, findAdoSkills, install, opencodeView, parseJsonc, parseVersion, reconfigureModels, resolveModel, settingsBackupFile, uninstall } from "../forge/lib/install.mjs";
 import { git, makeRepo, REPO, tmpDir } from "./helpers.mjs";
 
 // Keep these tests away from the real machine: global OpenCode config, home folder, state, and the real binary.
@@ -322,10 +322,49 @@ test("OpenCode 2.x: reads config sources and agents, installs the v2 format, ver
   }
 });
 
+test("Azure DevOps through CLI skills: skills instructions, `az` only for the Azure DevOps agents, switch back to MCP", () => {
+  const dir = makeRepo();
+  // The team's own skill, as OpenCode would load it from the repository.
+  fs.mkdirSync(path.join(dir, ".claude/skills/ado-cli"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude/skills/ado-cli/SKILL.md"), '---\nname: ado-cli\ndescription: "Azure DevOps PRs, threads and work items with the az CLI"\n---\nRun az repos pr show …\n');
+  assert.ok(findAdoSkills(dir).some((k) => k.name === "ado-cli"));
+
+  for (const target of ["v1", "v2"]) {
+    const m = install({ dir, target, model: "gw/luna", opencodeBin: FAKE_OC, verify: target === "v1", adoVia: "skills" });
+    const agent = (n) => read(path.join(dir, ".opencode/agents", `${n}.md`));
+    assert.match(agent("forge"), /through your CLI skills[\s\S]*`ado-cli` \(Azure DevOps PRs/);
+    assert.doesNotMatch(agent("forge"), /Current Microsoft server/);
+    for (const n of ["forge-ci-triage", "forge-docs", "forge-reviewer", "forge-integrator", "forge-address", "forge-shipper"]) {
+      assert.match(agent(n), /through your CLI skills/, `${n} has the skills instructions`);
+    }
+    if (target === "v1") {
+      assert.match(agent("forge"), /\n    "az \*": allow\n    "az \* delete\*": deny\n/);
+      assert.match(agent("forge-builder"), /\n    "az \*": deny\n/);
+      assert.doesNotMatch(agent("forge-verifier"), /"az /);
+    } else {
+      assert.match(agent("forge"), /action: "shell", resource: "az \*", effect: "allow" }\n  - \{ action: "shell", resource: "az \* delete\*", effect: "deny" }/);
+      assert.match(agent("forge-builder"), /action: "shell", resource: "az \*", effect: "deny"/);
+    }
+    assert.equal(JSON.parse(read(path.join(dir, ".opencode/forge/forge.json"))).azureDevOps.via, "skills");
+    assert.equal(m.target, target);
+    uninstall({ dir });
+  }
+
+  // Switch an existing install back to MCP (and to skills again) without reinstalling.
+  install({ dir, model: "gw/luna", opencodeBin: FAKE_OC, adoVia: "skills" });
+  const home = path.join(dir, ".opencode/forge");
+  reconfigureModels({ home, ado: { via: "mcp" }, opencodeBin: FAKE_OC });
+  assert.match(read(path.join(dir, ".opencode/agents/forge.md")), /Current Microsoft server/);
+  assert.doesNotMatch(read(path.join(dir, ".opencode/agents/forge.md")), /"az \*"/);
+  reconfigureModels({ home, ado: { via: "skills", skills: ["ado-cli"] }, opencodeBin: FAKE_OC });
+  assert.match(read(path.join(dir, ".opencode/agents/forge.md")), /Use the skill `ado-cli`\./);
+  assert.throws(() => reconfigureModels({ home, ado: { via: "graph" }, opencodeBin: FAKE_OC }), /mcp or skills/);
+});
+
 test("oc-forge CLI: render-check and help", () => {
   const r = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "render-check"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /74 renders OK/);
+  assert.match(r.stdout, /148 renders OK/);
   const h = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "help"], { encoding: "utf8" });
   assert.match(h.stdout, /auto:luna/);
 });

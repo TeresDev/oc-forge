@@ -149,6 +149,11 @@ export async function advance(root, runId, cfg) {
   throw new ForgeError("forge advance made no progress after 60 steps — check `forge run status`.");
 }
 
+/** Azure DevOps through the user's CLI skills instead of an MCP server (azureDevOps.via = "skills"). */
+const viaSkills = (cfg) => cfg?.azureDevOps?.via === "skills";
+const SKILL_INTRO =
+  "Use your Azure DevOps CLI skill (load it with the `skill` tool first if you haven't) — there is no Azure DevOps MCP server here. ";
+
 const thenLaunch = (runId, F) =>
   `Launch every agent in \`launch\` now, all in ONE message, each with exactly its \`prompt\`; wait until EVERY one has ` +
   `replied (on OpenCode 2.x a launch returns a "working in the background" notice at once — that is not the reply; ` +
@@ -514,20 +519,26 @@ function addressSetup(root, runId, cfg, state, F, notes) {
       return { stop: true, reason: `Cannot tell which repository PR ${t.prId} belongs to: origin is not an Azure DevOps remote. Pass the PR's URL instead of its id.` };
     }
     if (pilot.addressFetched) {
-      return { stop: true, reason: `The PR (${dir}/pr.json) and its threads (${dir}/threads-raw.json) were not saved. Is the Azure DevOps MCP server connected in OpenCode?` };
+      return {
+        stop: true,
+        reason: `The PR (${dir}/pr.json) and its threads (${dir}/threads-raw.json) were not saved. ${viaSkills(cfg) ? "Could your Azure DevOps skill fetch them (is `az` signed in)?" : "Is the Azure DevOps MCP server connected in OpenCode?"}`,
+      };
     }
     setPilot(root, runId, { addressFetched: true });
     const target = { repositoryId: t.repo, pullRequestId: t.prId, project: t.project };
     return {
       phase: "fetch",
       fetch: [
-        { tool: "repo_pull_request", args: { action: "get", ...target }, saveTo: `${dir}/pr.json` },
-        { tool: "repo_pull_request_thread", args: { action: "list", ...target }, saveTo: `${dir}/threads-raw.json` },
+        { op: "get the pull request", tool: "repo_pull_request", args: { action: "get", ...target }, saveTo: `${dir}/pr.json` },
+        { op: "list the pull request's comment threads", tool: "repo_pull_request_thread", args: { action: "list", ...target }, saveTo: `${dir}/threads-raw.json` },
       ],
-      then:
-        `Call both Azure DevOps tools in \`fetch\` in ONE message (tool names end with \`tool\`; older servers: ` +
-        `\`repo_get_pull_request_by_id\` and \`repo_list_pull_request_threads\` with the same args minus \`action\`). Then write ` +
-        `each tool's raw output, unmodified, to its \`saveTo\` file (both writes in one message), and run \`${F} advance ${runId}\`.`,
+      then: viaSkills(cfg)
+        ? SKILL_INTRO +
+          `Do both operations in \`fetch\` (\`op\`, with the values in \`args\`) and save each one's raw JSON output, unmodified, ` +
+          `to its \`saveTo\` file — redirect the command's JSON output straight to the file. Then run \`${F} advance ${runId}\`.`
+        : `Call both Azure DevOps tools in \`fetch\` in ONE message (tool names end with \`tool\`; older servers: ` +
+          `\`repo_get_pull_request_by_id\` and \`repo_list_pull_request_threads\` with the same args minus \`action\`). Then write ` +
+          `each tool's raw output, unmodified, to its \`saveTo\` file (both writes in one message), and run \`${F} advance ${runId}\`.`,
     };
   }
   try {
@@ -579,8 +590,12 @@ function replying(root, runId, cfg, F, notes) {
     phase: "reply",
     reply: replies.map((r) => ({ tool: "repo_pull_request_thread_write", threadId: r.threadId, args: r.args })),
     then:
-      `Call the Azure DevOps tool ending with \`repo_pull_request_thread_write\` once per entry in \`reply\`, with exactly its ` +
-      `\`args\` (all calls in ONE message; older servers: \`repo_reply_to_comment\` with the same content). Never edit \`content\`. ` +
+      (viaSkills(cfg)
+        ? SKILL_INTRO +
+          `For each entry in \`reply\`, reply on thread \`threadId\` of the PR with exactly \`args.content\` and set the thread's ` +
+          `status to \`args.status\` when it is given. Never edit \`content\`. `
+        : `Call the Azure DevOps tool ending with \`repo_pull_request_thread_write\` once per entry in \`reply\`, with exactly its ` +
+          `\`args\` (all calls in ONE message; older servers: \`repo_reply_to_comment\` with the same content). Never edit \`content\`. `) +
       `Then record every result and advance in ONE shell command: \`${F} address record ${runId} <threadId> ok ; … ; ${F} advance ${runId}\` ` +
       `(use \`failed:<short reason>\` for a call that failed).`,
   };
@@ -614,7 +629,9 @@ function reviewing(root, runId, cfg, notes) {
       launch: Object.values(prep.lenses).map((l) => ({ agent: l.agent, prompt: l.prompt })),
       ...(hasPr
         ? {
-            also: `In the same message, call the Azure DevOps "list PR threads" tool for PR ${prep.pr?.id} and write its raw output to \`${dir}/existing-threads.json\` (so re-runs don't repeat comments).`,
+            also: viaSkills(cfg)
+              ? `In the same message, list the comment threads of PR ${prep.pr?.id} with your Azure DevOps CLI skill and save the raw JSON output to \`${dir}/existing-threads.json\` (so re-runs don't repeat comments).`
+              : `In the same message, call the Azure DevOps "list PR threads" tool for PR ${prep.pr?.id} and write its raw output to \`${dir}/existing-threads.json\` (so re-runs don't repeat comments).`,
           }
         : {}),
       then: thenLaunch(runId, F),
@@ -640,8 +657,13 @@ function reviewing(root, runId, cfg, notes) {
         reviewId: rv.id,
         post: ranked.post,
         then:
-          `For every entry in \`post.inline\` and then \`post.summary\`, call the Azure DevOps thread-write tool with exactly its \`args\` ` +
-          `(all calls may go in one message). Then record each result in ONE shell command: ` +
+          (viaSkills(cfg)
+            ? SKILL_INTRO +
+              `For every entry in \`post.inline\` and then \`post.summary\`, create a comment thread on the PR with exactly ` +
+              `\`args.content\` — on \`args.filePath\` at \`args.rightFileStartLine\` when those are given (the summary has no file). ` +
+              `Note each new thread's id. Then record each result in ONE shell command: `
+            : `For every entry in \`post.inline\` and then \`post.summary\`, call the Azure DevOps thread-write tool with exactly its \`args\` ` +
+              `(all calls may go in one message). Then record each result in ONE shell command: `) +
           `\`${F} review record ${rv.id} <fingerprint> <threadId> ; …\` (use \`failed:<short reason>\` when a call failed; if a call rejects the ` +
           `line/offset fields, retry once with only \`filePath\` and \`rightFileStartLine\`; older servers: drop \`action\`). ` +
           `Never edit \`content\`; never vote on the PR. Then run \`${F} advance ${runId}\`.`,

@@ -88,6 +88,14 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 | `createPullRequest` | false | After a build, push `forge/<runId>` and open a **draft** Azure DevOps PR if none exists |
 | `targetBranch` | null | PR target; null = the branch the run started from |
 
+## `azureDevOps`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `via` | `"mcp"` | How Forge's agents reach Azure DevOps: `"mcp"` (an Azure DevOps MCP server in OpenCode) or `"skills"` (your own CLI skills in OpenCode). Change with `forge ado --via skills\|mcp` or `oc-forge install --ado …`, which re-render the agents. |
+| `skills` | `[]` | Skills mode: the skill names to use. `[]` = any installed skill whose name or description mentions Azure DevOps. |
+| `commands` | `["az *"]` | Skills mode: shell commands the Azure DevOps-facing agents may run for those skills. Deletions (`az … delete`, `az devops invoke … DELETE`) stay refused; builders can never run `az`. Re-run `forge ado --via skills` after changing it. |
+
 Example `forge.json`:
 
 ```json

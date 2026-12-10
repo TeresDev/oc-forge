@@ -24,8 +24,12 @@ const HELP = `oc-forge — Forge for OpenCode
       --share     don't add the generated files to .git/info/exclude (use when the team should commit .opencode/)
       --force     back up and replace files of yours at Forge's exact paths (uninstall restores them)
       --no-verify skip the before/after check with OpenCode (not recommended)
+      --ado       how Forge reaches Azure DevOps: mcp (an Azure DevOps MCP server, default) or skills (your own
+                  CLI skills in OpenCode, e.g. wrapping \`az\`; Forge's Azure DevOps agents may then run \`az\`)
+      --ado-skill comma-separated skill names to use in skills mode (default: any skill mentioning Azure DevOps)
 
-  oc-forge models [--global | --dir <project>] [--model …] [--planner …]   change models and re-render
+  oc-forge models [--global | --dir <project>] [--model …] [--planner …] [--ado …] [--ado-skill …]
+                                                                           change models / Azure DevOps access, re-render
   oc-forge doctor [--global | --dir <project>]                             check the installation
   oc-forge uninstall [--global | --dir <project>]                          remove everything Forge added
   oc-forge render-check                                                    render every template (CI)`;
@@ -60,12 +64,16 @@ function main(argv) {
         dryRun: Boolean(flags["dry-run"]),
         share: Boolean(flags.share),
         verify: !flags["no-verify"],
+        adoVia: str(flags.ado),
+        adoSkills: str(flags["ado-skill"])?.split(",").map((x) => x.trim()).filter(Boolean),
       });
       printInstall(m);
       return m.dryRun && m.plan.clashes.length ? 1 : 0;
     }
     case "models": {
-      const r = reconfigureModels({ home: homeFor(flags), model: str(flags.model), planner: str(flags.planner) });
+      const skills = str(flags["ado-skill"])?.split(",").map((x) => x.trim()).filter(Boolean);
+      const ado = str(flags.ado) || skills ? { ...(str(flags.ado) ? { via: str(flags.ado) } : {}), ...(skills ? { skills } : {}) } : undefined;
+      const r = reconfigureModels({ home: homeFor(flags), model: str(flags.model), planner: str(flags.planner), ado });
       console.log(JSON.stringify(r, null, 2));
       return 0;
     }
@@ -125,11 +133,13 @@ function renderCheck() {
     fs.readdirSync(path.join(tdir, "partials")).map((f) => [f.slice(0, -3), fs.readFileSync(path.join(tdir, "partials", f), "utf8").trim()]),
   );
   let n = 0;
-  for (const target of ["v1", "v2"]) {
-    const vars = { FORGE: "node .opencode/forge/bin/forge.mjs", SUBAGENT_TOOL: "x", SUBAGENT_HOWTO: "x", AWAIT_REPLIES: "x", WORKER_MODEL: "gw/luna", PLANNER_MODEL: "inherit" };
+  for (const [target, via] of [["v1", "mcp"], ["v2", "mcp"], ["v1", "skills"], ["v2", "skills"]]) {
+    const vars = { FORGE: "node .opencode/forge/bin/forge.mjs", SUBAGENT_TOOL: "x", SUBAGENT_HOWTO: "x", AWAIT_REPLIES: "x", ADO_SKILLS: "x", WORKER_MODEL: "gw/luna", PLANNER_MODEL: "inherit" };
+    const ado = { via, commands: ["az *"] };
+    if (via === "skills") partials["ado-tools"] = partials["ado-tools-skills"];
     const models = { default: "gw/luna", planner: "inherit" };
     for (const f of fs.readdirSync(path.join(tdir, "agents"))) {
-      renderAgent(parseTemplate(fs.readFileSync(path.join(tdir, "agents", f), "utf8"), f), { target, vars, partials, models });
+      renderAgent(parseTemplate(fs.readFileSync(path.join(tdir, "agents", f), "utf8"), f), { target, vars, partials, models, ado });
       n++;
     }
     for (const f of fs.readdirSync(path.join(tdir, "commands"))) {
