@@ -4,18 +4,31 @@
 // to the Luna model while the planner uses its own configured model, and (4) agent permissions
 // allow the Forge CLI but deny git commit for builders.
 //
-// Needs an `opencode` binary (1.x): set OPENCODE_BIN or put it on PATH. Skipped otherwise.
+// Needs an `opencode` binary (1.x or 2.x): set OPENCODE_BIN or put it on PATH. Skipped otherwise. The mock scripts
+// speak 1.x tool names; on 2.x the mock gateway translates (see mock-gateway.mjs) and `run` takes 2.x arguments.
 // OpenCode downloads the @ai-sdk/openai-compatible provider on first use (network required).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { startMockGateway } from "./mock-gateway.mjs";
+import { startMockGateway as startGateway } from "./mock-gateway.mjs";
 import { makeRepo, REPO, tmpDir } from "../helpers.mjs";
+import { parseVersion } from "../../forge/lib/install.mjs";
 
 const BIN = process.env.OPENCODE_BIN || "opencode";
-const available = spawnSync(BIN, ["--version"], { encoding: "utf8" }).status === 0;
+const version = spawnSync(BIN, ["--version"], { encoding: "utf8" });
+const available = version.status === 0;
+const V2 = available && parseVersion(version.stdout).major >= 2;
+const startMockGateway = (script) => startGateway(script, { v2: V2 });
+// A tool call refused by a permission rule (1.x wording / 2.x error type).
+const REFUSED = /rule which prevents you|permission\.rejected/;
+
+/** 1.x: `run --dir <dir> …`. 2.x: no --dir (cwd), private server. (Commands on 2.x: runCommandV2.) */
+function runArgs(dir, args) {
+  return V2 ? [args[0], "--standalone", ...args.slice(1)] : [...args.slice(0, 1), "--dir", dir, ...args.slice(1)];
+}
 
 function isolatedEnv() {
   const base = tmpDir("forge-oc-home-");
@@ -27,10 +40,69 @@ function isolatedEnv() {
   return env;
 }
 
+function spawnAsync(args, { cwd, env, timeoutMs = 120_000 }) {
+  return new Promise((resolve) => {
+    const child = spawn(BIN, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code, out, err });
+    });
+  });
+}
+
+function freePort() {
+  return new Promise((resolve) => {
+    const srv = net.createServer().listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/**
+ * OpenCode 2.x `run` sends `/name …` as plain text, so a slash command runs through the server API instead: a
+ * private service (own port, isolated XDG dirs) → session in `dir` → session.command → wait until no session
+ * (including background subagents) is running → stop the service. This is what the TUI does for `/name …`.
+ */
+async function runCommandV2(dir, env, { name, text, model }, timeoutMs) {
+  const opts = { cwd: dir, env: { ...env, PWD: dir } };
+  const oc = (...a) => spawnAsync(a, opts);
+  await oc("service", "set", "port", String(await freePort()));
+  const started = await oc("service", "start");
+  if (started.code !== 0) return started;
+  try {
+    const body = { location: { directory: dir } };
+    if (model) body.model = { providerID: model.split("/")[0], id: model.split("/").slice(1).join("/") };
+    const created = await oc("api", "POST", "/api/session", "-d", JSON.stringify(body));
+    if (created.code !== 0) return created;
+    const id = JSON.parse(created.out).data.id;
+    const sent = await oc("api", "POST", `/api/session/${id}/command`, "-d", JSON.stringify({ name, text }));
+    if (sent.code !== 0) return sent;
+    const deadline = Date.now() + timeoutMs;
+    for (let idle = 0; idle < 3 && Date.now() < deadline; ) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const active = await oc("api", "GET", "/api/session/active");
+      idle = active.code === 0 && /"data":\s*\{\s*\}/.test(active.out) ? idle + 1 : 0;
+    }
+    return { code: 0, out: "", err: "" };
+  } finally {
+    await oc("service", "stop");
+  }
+}
+
 function runOpencode(dir, env, args, timeoutMs = 240_000) {
+  if (V2 && args.includes("--command")) {
+    const at = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
+    return runCommandV2(dir, env, { name: at("--command"), text: args.at(-1), model: at("--model") }, timeoutMs);
+  }
   return new Promise((resolve) => {
     // The npm launcher resolves the project from $PWD, so set it as well as cwd.
-    const child = spawn(BIN, [...args.slice(0, 1), "--dir", dir, ...args.slice(1)], { cwd: dir, env: { ...env, PWD: dir }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(BIN, runArgs(dir, args), { cwd: dir, env: { ...env, PWD: dir }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => (out += d));
@@ -282,7 +354,7 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
       assert.equal(l.model, l.agent === "Forge planner" ? "planner-x" : "gpt-6-luna", `${l.agent} model`);
     }
     // No tool call was refused by a permission rule anywhere in the pipeline.
-    const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => /rule which prevents you/.test(r)).map((r) => `${l.agent}: ${r.slice(0, 200)}`));
+    const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => REFUSED.test(r)).map((r) => `${l.agent}: ${r.slice(0, 200)}`));
     assert.deepEqual([...new Set(refusals)], [], "no permission refusals");
 
     // The repository and Forge state reflect a real run.
@@ -293,6 +365,8 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
     assert.equal(state.tasks.T1.status, "done");
     const orch = gw.log.filter((l) => l.agent === "Forge").at(-1).toolResults;
     assert.ok(orch.some((r) => /"phase": "verify"/.test(r)), "advance handed the review criterion to the verifier");
+    // 2.x: launches return at once; the orchestrator waited for the background results instead of advancing.
+    if (V2) assert.ok(gw.waits.some((w) => w.agent === "Forge"), "orchestrator waited for background subagents");
     const orchCalls = gw.log.filter((l) => l.agent === "Forge").length;
     assert.ok(orchCalls <= 13, `orchestrator made ${orchCalls} model calls`);
     const verify = JSON.parse(fs.readFileSync(path.join(dir, ".forge/runs", runs[0], "tasks/T1/verify-1.json"), "utf8"));
@@ -430,8 +504,10 @@ test("/forge-review posts ranked findings to the Azure DevOps PR through the MCP
     const reviewer = gw.log.filter((l) => l.agent === "Forge reviewer");
     assert.match(JSON.stringify(reviewer.at(-1)?.reply), /REVIEW POSTED/, `reviewer finished; stderr: ${run.err.slice(-1500)}`);
     assert.ok(reviewer[0].tools.some((t) => t.endsWith("repo_pull_request_thread_write")), `ADO MCP tools visible: ${reviewer[0].tools}`);
+    // 2.x: Code Mode is off for Forge's agents, so MCP tools are direct tools (not only reachable through `execute`).
+    if (V2) assert.ok(!reviewer[0].rawTools.includes("execute"), `no Code Mode for Forge agents: ${reviewer[0].rawTools}`);
     for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) assert.equal(l.model, "gpt-6-luna", `${l.agent} on Luna`);
-    const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => /rule which prevents you/.test(r)));
+    const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => REFUSED.test(r)));
     assert.deepEqual(refusals, []);
 
     const calls = fs.readFileSync(adoLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -664,7 +740,7 @@ test("/forge-address-review fixes a review comment on the PR branch, pushes, and
 
     const main = gw.log.filter((l) => l.agent === "Forge address-review");
     assert.match(JSON.stringify(main.at(-1)?.reply), /ADDRESSED/, `finished; stderr: ${run.err.slice(-1500)}`);
-    const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => /rule which prevents you/.test(r)).map((r) => `${l.agent}: ${r.slice(0, 160)}`));
+    const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => REFUSED.test(r)).map((r) => `${l.agent}: ${r.slice(0, 160)}`));
     assert.deepEqual([...new Set(refusals)], []);
     for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) assert.equal(l.model, l.agent === "Forge planner" ? "planner-x" : "gpt-6-luna", l.agent);
 

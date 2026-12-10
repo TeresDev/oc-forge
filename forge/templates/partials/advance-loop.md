@@ -1,7 +1,7 @@
 Act on `advance`'s JSON output and nothing else:
 
 - **`launch`** — launch every listed agent NOW, all in ONE message (parallel), each with exactly its `prompt`
-  (do not add to it or summarise it). Wait for every reply, then run `{{FORGE}} advance <runId>` again.
+  (do not add to it or summarise it). {{AWAIT_REPLIES}}, then run `{{FORGE}} advance <runId>` again.
   If a `forge-builder` replied `BLOCKED: <reason>`, record it in the same shell command, before advancing:
   `{{FORGE}} task fail <runId> <taskId> --reason '<reason>' ; {{FORGE}} advance <runId>`.
   If the output has an `also` instruction, do it in the same message as the launches.

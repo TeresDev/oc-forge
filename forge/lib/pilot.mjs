@@ -150,7 +150,9 @@ export async function advance(root, runId, cfg) {
 }
 
 const thenLaunch = (runId, F) =>
-  `Launch every agent in \`launch\` now, all in ONE message, each with exactly its \`prompt\`; wait for all replies. ` +
+  `Launch every agent in \`launch\` now, all in ONE message, each with exactly its \`prompt\`; wait until EVERY one has ` +
+  `replied (on OpenCode 2.x a launch returns a "working in the background" notice at once — that is not the reply; ` +
+  `wait for each agent's <background-result>). ` +
   `Then run \`${F} advance ${runId}\`. If a builder replied \`BLOCKED: <reason>\`, run ` +
   `\`${F} task fail ${runId} <taskId> --reason '<reason>'\` first, in the same shell command (\`… ; ${F} advance ${runId}\`).`;
 

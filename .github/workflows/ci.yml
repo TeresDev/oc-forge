@@ -21,8 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The pinned release, and OpenCode's newest dev build (catches format changes before they ship).
-        opencode: ["1.19.6", "dev"]
+        # The pinned release, OpenCode's newest dev build (catches format changes before they ship), and 2.x
+        # (published as GitHub release binaries, not on npm).
+        opencode: ["1.19.6", "dev", "2.5.1"]
     name: e2e (opencode ${{ matrix.opencode }})
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +31,14 @@ jobs:
         with:
           node-version: 22
       - run: git config --global user.email ci@forge.test && git config --global user.name "Forge CI"
-      - run: npm install -g opencode-ai@${{ matrix.opencode }}
-      - run: OPENCODE_BIN=$(which opencode) npm run test:e2e
+      - if: ${{ !startsWith(matrix.opencode, '2.') }}
+        run: npm install -g opencode-ai@${{ matrix.opencode }} && echo "OPENCODE_BIN=$(which opencode)" >> "$GITHUB_ENV"
+      - if: ${{ startsWith(matrix.opencode, '2.') }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/oc2" && cd "$RUNNER_TEMP/oc2"
+          curl -fsSL -o oc.tar.gz "https://github.com/anomalyco/opencode/releases/download/v${{ matrix.opencode }}/opencode-linux-x64.tar.gz"
+          tar xzf oc.tar.gz && echo "OPENCODE_BIN=$RUNNER_TEMP/oc2/opencode" >> "$GITHUB_ENV"
+      - run: npm run test:e2e
   windows:
     # npm installs CLIs as .cmd shims on Windows; Forge must be able to start them (opencode models, debug config…).
     runs-on: windows-latest

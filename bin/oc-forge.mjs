@@ -126,7 +126,7 @@ function renderCheck() {
   );
   let n = 0;
   for (const target of ["v1", "v2"]) {
-    const vars = { FORGE: "node .opencode/forge/bin/forge.mjs", SUBAGENT_TOOL: "x", SUBAGENT_HOWTO: "x", WORKER_MODEL: "gw/luna", PLANNER_MODEL: "inherit" };
+    const vars = { FORGE: "node .opencode/forge/bin/forge.mjs", SUBAGENT_TOOL: "x", SUBAGENT_HOWTO: "x", AWAIT_REPLIES: "x", WORKER_MODEL: "gw/luna", PLANNER_MODEL: "inherit" };
     const models = { default: "gw/luna", planner: "inherit" };
     for (const f of fs.readdirSync(path.join(tdir, "agents"))) {
       renderAgent(parseTemplate(fs.readFileSync(path.join(tdir, "agents", f), "utf8"), f), { target, vars, partials, models });

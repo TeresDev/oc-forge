@@ -60,7 +60,7 @@ Forge itself has **no npm dependencies**: it is plain Node.js and runs from its 
 |---|---|---|---|
 | **Node.js** | 20 or newer | Runs the installer and Forge's CLI | `node --version` |
 | **git** | 2.26 or newer | Forge creates a local branch per run and commits each verified task (nothing is pushed unless you ask) | `git --version` |
-| **OpenCode** (`opencode-ai`) | 1.x (tested on 1.19.6 and the 2026-11 dev build) | Forge is a set of OpenCode agents | `opencode --version` |
+| **OpenCode** | 1.x or 2.x (tested on 1.19.6, the npm dev build and 2.5.1; the installer picks the matching agent format) | Forge is a set of OpenCode agents | `opencode --version` |
 | **A model provider in OpenCode** | — | The agents need a model. By default Forge looks for a model with `luna` in its id (GPT-6 Luna on the company gateway) | `opencode models` lists it |
 
 Optional, only for the features that use them:
@@ -72,13 +72,14 @@ Optional, only for the features that use them:
 
 Don't have them yet?
 - **Node.js:** install the LTS from [nodejs.org](https://nodejs.org) (or `nvm install --lts`).
-- **OpenCode:** `npm install -g opencode-ai`, or see [opencode.ai](https://opencode.ai) for other installers. Start it
-  once and connect your model provider: `opencode providers login`, or the provider block your team uses in
+- **OpenCode:** 2.x from [opencode.ai](https://opencode.ai) (its installer, or the binaries on OpenCode's GitHub releases),
+  or 1.x with `npm install -g opencode-ai`. Start it
+  once and connect your model provider: `opencode auth` (2.x) or `opencode providers login` (1.x), or the provider block your team uses in
   `opencode.json`. `opencode models` should then list the model you want Forge to use.
 
 Tested on Linux. The code handles macOS and Windows paths (the Obsidian registry, shells for checks, npm's `.cmd`
-launchers on Windows). CI runs the full suite on Linux and checks on Windows that Forge can start OpenCode; treat the
-rest of Windows and macOS as lightly tested.
+launchers on Windows). CI runs the full suite on Linux against OpenCode 1.x and 2.x, and installs Forge on Windows with
+both; treat the rest of Windows and macOS as lightly tested.
 
 ### 2. Install Forge into a repository
 

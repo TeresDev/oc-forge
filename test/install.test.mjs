@@ -88,12 +88,16 @@ test("OpenCode v2 rendering uses permissions arrays, shell/subagent actions and 
   install({ dir, target: "v2", model: "gw/luna-x", planner: "anthropic/claude-opus-5-5" });
   const oc = path.join(dir, ".opencode");
   const builder = read(path.join(oc, "agents/forge-builder.md"));
-  assert.match(builder, /\npermissions:\n  - \{ action: "edit", resource: "\*", effect: "allow" \}/);
+  // Code Mode off, so MCP tools (Azure DevOps) are listed directly as Forge's prompts expect.
+  assert.match(builder, /\npermissions:\n  - \{ action: "execute", resource: "\*", effect: "deny" \}\n  - \{ action: "edit", resource: "\*", effect: "allow" \}/);
   assert.match(builder, /\{ action: "shell", resource: "git push\*", effect: "deny" \}/);
   assert.match(builder, /\{ action: "subagent", resource: "\*", effect: "deny" \}/);
   assert.doesNotMatch(builder, /\npermission:/);
   assert.match(read(path.join(oc, "agents/forge-planner.md")), /model: "anthropic\/claude-opus-5-5"/);
-  assert.match(read(path.join(oc, "agents/forge.md")), /Launch a subagent with the `subagent` tool/);
+  const orch = read(path.join(oc, "agents/forge.md"));
+  assert.match(orch, /Launch a subagent with the `subagent` tool/);
+  // 2.x subagents run in the background: the orchestrator must not advance on the launch notice.
+  assert.match(orch, /that is NOT the reply[\s\S]*Wait until you have one for EVERY agent you launched, then run `node [^`]*forge\.mjs advance <runId>` again/);
   assert.match(read(path.join(oc, "commands/forge.md")), /\nsubagent: false\n/);
 });
 

@@ -15,6 +15,14 @@ const PERMISSION_KEYS = {
   v1: { edit: "edit", bash: "bash", subagent: "task", webfetch: "webfetch", external_directory: "external_directory" },
   v2: { edit: "edit", bash: "shell", subagent: "subagent", webfetch: "webfetch", external_directory: "external_directory" },
 };
+/** How the orchestrator waits for the agents it launched (the end of "launch …" in the advance loop). */
+const AWAIT_REPLIES = {
+  v1: "Wait for every reply",
+  v2:
+    "The `subagent` tool returns at once with a \"working in the background\" notice — that is NOT the reply, so do " +
+    "not run anything yet: end your response and wait. Each agent's reply arrives as a `<background-result>` message. " +
+    "Wait until you have one for EVERY agent you launched",
+};
 const SUBAGENT_HOWTO = {
   v1:
     "Launch a subagent with the `task` tool: set `subagent_type` to the agent name (for example `forge-builder`), " +
@@ -79,6 +87,9 @@ function permissionYaml(perm, target, vars, partials) {
     }
   } else {
     lines.push("permissions:");
+    // 2.x hides MCP tools behind Code Mode (`execute`) by default; Forge's prompts call the Azure DevOps tools by
+    // name, so turn Code Mode off for Forge's agents — MCP tools are then listed directly, as in 1.x.
+    lines.push(`  - { action: "execute", resource: "*", effect: "deny" }`);
     for (const [k, v] of Object.entries(perm)) {
       const action = keys[k] ?? k;
       const rules = typeof v === "string" ? { "*": v } : v;
@@ -408,6 +419,7 @@ function buildOutputs({ templatesDir, target, configRoot, scope, projectDir, mod
     FORGE: forgeCommand(configRoot, scope, projectDir ?? process.cwd()),
     SUBAGENT_TOOL: target === "v1" ? "task" : "subagent",
     SUBAGENT_HOWTO: SUBAGENT_HOWTO[target],
+    AWAIT_REPLIES: AWAIT_REPLIES[target],
     WORKER_MODEL: models.default ?? "inherit",
     PLANNER_MODEL: models.planner ?? "inherit",
   };
