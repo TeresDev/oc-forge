@@ -266,7 +266,7 @@ Obsidian's own registry. Otherwise set `FORGE_VAULT=/path/to/vault` or `memory.v
   (`/models` in the TUI, `--model` with `opencode run`). Inside `/forge` the planner runs as a subagent of the
   orchestrator, so it uses the orchestrator's model, Luna. To always plan with a specific (stronger) model, pin
   it with `--planner <provider/model>`.
-* Change either later without reinstalling:
+* Change either later without reinstalling: type `/forge-models` in OpenCode (it shows what you have and asks), or
   ```bash
   node .opencode/forge/bin/forge.mjs models --planner anthropic/claude-opus-5-5
   node .opencode/forge/bin/forge.mjs models --model gateway/gpt-6-luna
@@ -292,6 +292,7 @@ Obsidian's own registry. Otherwise set `FORGE_VAULT=/path/to/vault` or `memory.v
 | `/forge-resume [runId]` | Requeue tasks a crashed session left in flight, then continue |
 | `/forge-review <PR id or URL>` | Standalone multi-lens review of an Azure DevOps PR, posted as comments |
 | `/forge-status [runId]` | Show run status |
+| `/forge-models [model id \| filter \| planner …]` | Like `/models`, for Forge's agents: lists the models OpenCode offers by provider, lets you pick the worker (and planner) model, switches Forge's agents and checks the result |
 | `/forge-sync [--base <branch>]` | Bring your feature branch up to date with main/master before you commit, push or open a PR (see below) |
 
 Headless: `opencode run --command forge-review 1234`, or `opencode run --agent forge "Add CSV export to the orders page"`. A headless

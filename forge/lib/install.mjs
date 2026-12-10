@@ -168,6 +168,19 @@ export function renderCommand(tpl, { target, vars, partials }) {
  * "auto:<pattern>" → first model from `opencode models` containing <pattern> (case-insensitive),
  * preferring GPT-6 variants. Anything else is returned unchanged.
  */
+/** The model ids `opencode models` lists for a directory, grouped by provider (the part before the first `/`). */
+export function listModels({ opencodeBin = defaultBin(), cwd = process.cwd() } = {}) {
+  const args = (opencodeMajor(opencodeBin) ?? 1) >= 2 ? v2Args(["models"]) : ["models"];
+  const r = run(opencodeBin, args, { timeout: 90_000, cwd, env: { ...process.env, PWD: cwd } });
+  if (r.code !== 0) throw new ForgeError(`Could not list models with \`${opencodeBin} models\` (${(r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`}).`);
+  const providers = {};
+  for (const id of r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[^\s/]+\/\S+$/.test(l))) {
+    const p = id.slice(0, id.indexOf("/"));
+    (providers[p] ??= []).push(id);
+  }
+  return providers;
+}
+
 export function resolveModel(spec, { opencodeBin = process.env.FORGE_OPENCODE_BIN || "opencode", listing, cwd } = {}) {
   if (!spec || spec === "inherit" || !String(spec).startsWith("auto:")) return spec;
   const pattern = String(spec).slice(5).toLowerCase();

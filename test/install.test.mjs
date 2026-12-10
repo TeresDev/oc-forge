@@ -32,7 +32,7 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   const oc = path.join(dir, ".opencode");
   assert.equal(m.models.default, "gateway/gpt-6-luna");
   assert.equal(m.models.planner, "inherit");
-  assert.equal(m.files.length, 34);
+  assert.equal(m.files.length, 35);
   assert.deepEqual(m.files.filter((f) => f.startsWith("skills/")), ["skills/forge-memory/SKILL.md", "skills/forge-sync/SKILL.md"], "only the two general-purpose skills are registered with OpenCode");
   assert.ok(fs.existsSync(path.join(oc, "forge/bin/forge.mjs")), "runtime copied");
   assert.ok(fs.existsSync(path.join(oc, "forge/templates/agents/forge.md")), "templates copied for re-rendering");
@@ -129,7 +129,7 @@ test("install refuses to shadow a file of yours; --force backs it up and uninsta
   const m = install({ dir, target: "v1", model: "gw/luna", force: true });
   assert.deepEqual(m.plan.replace, ["agents/forge.md"]);
   const u = uninstall({ dir });
-  assert.equal(u.removed.length, 34);
+  assert.equal(u.removed.length, 35);
   assert.deepEqual(u.restored, ["agents/forge.md"]);
   assert.equal(read(mine), "---\ndescription: mine\n---\nmine", "your file is back");
   assert.ok(fs.existsSync(path.join(dir, ".opencode/agents/other.md")));
@@ -165,7 +165,7 @@ test("clashes anywhere OpenCode looks (opencode.json, .claude/skills, global con
     const d = install({ dir, target: "v1", model: "gw/luna", dryRun: true });
     assert.equal(d.dryRun, true);
     assert.equal(d.plan.clashes.length, 3);
-    assert.equal(d.plan.create.length, 34);
+    assert.equal(d.plan.create.length, 35);
     assert.ok(!fs.existsSync(path.join(dir, ".opencode")));
   } finally {
     fs.rmSync(path.dirname(globalCmd), { recursive: true, force: true });
@@ -361,10 +361,24 @@ test("Azure DevOps through CLI skills: skills instructions, `az` only for the Az
   assert.throws(() => reconfigureModels({ home, ado: { via: "graph" }, opencodeBin: FAKE_OC }), /mcp or skills/);
 });
 
+test("forge models --list: current Forge models and OpenCode's models by provider, filterable; /forge-models command", () => {
+  const dir = makeRepo();
+  install({ dir, model: "gw/luna", opencodeBin: FAKE_OC });
+  const cli = (...a) => spawnSync(process.execPath, [path.join(dir, ".opencode/forge/bin/forge.mjs"), ...a], { cwd: dir, env: { ...process.env, FORGE_OPENCODE_BIN: FAKE_OC, PWD: dir }, encoding: "utf8" });
+  const all = JSON.parse(cli("models", "--list", "--json").stdout);
+  assert.deepEqual(all.current, { worker: "gw/luna", planner: "inherit" });
+  assert.deepEqual(all.providers, { gateway: ["gateway/gpt-6-luna"], anthropic: ["anthropic/claude-opus-5-5"] });
+  assert.deepEqual(JSON.parse(cli("models", "--list", "--filter", "luna", "--json").stdout).providers, { gateway: ["gateway/gpt-6-luna"] });
+  assert.deepEqual(JSON.parse(cli("models", "--list", "--filter", "anthropic", "--json").stdout).providers, { anthropic: ["anthropic/claude-opus-5-5"] });
+  const cmd = read(path.join(dir, ".opencode/commands/forge-models.md"));
+  assert.match(cmd, /\nagent: forge\n/);
+  assert.match(cmd, /forge\.mjs models --list/);
+});
+
 test("oc-forge CLI: render-check and help", () => {
   const r = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "render-check"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /148 renders OK/);
+  assert.match(r.stdout, /152 renders OK/);
   const h = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "help"], { encoding: "utf8" });
   assert.match(h.stdout, /auto:luna/);
 });

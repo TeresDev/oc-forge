@@ -98,6 +98,7 @@ CONFIG
   forge guide [debugging|tdd|verification]   Forge's working guides (for Forge's agents; list them with no name)
   forge doctor
   forge models [--model provider/model] [--planner provider/model|inherit]   re-render agents
+  forge models --list [--filter text]   current Forge models + the models OpenCode offers, by provider
   forge ado [--via mcp|skills] [--skill name[,name]]   show / change how Forge reaches Azure DevOps (re-renders agents)
 
 Add --json to most commands for machine-readable output.`;
@@ -545,7 +546,24 @@ async function main(argv) {
       return report.ok ? 0 : 1;
     }
     case "models": {
-      const { reconfigureModels } = await import("../lib/install.mjs");
+      const { reconfigureModels, listModels, readManifest } = await import("../lib/install.mjs");
+      if (flags.list) {
+        const m = readManifest(FORGE_HOME);
+        const filter = str(flags.filter)?.toLowerCase();
+        let providers = listModels({ cwd: m?.projectDir ?? root });
+        if (filter) {
+          providers = Object.fromEntries(
+            Object.entries(providers)
+              .map(([p, ids]) => [p, p.toLowerCase().includes(filter) ? ids : ids.filter((id) => id.toLowerCase().includes(filter))])
+              .filter(([, ids]) => ids.length),
+          );
+        }
+        return out({
+          current: { worker: m?.models?.default ?? null, planner: m?.models?.planner ?? null },
+          note: "worker = the forge agent and every Forge subagent except the planner",
+          providers,
+        });
+      }
       return out(reconfigureModels({ home: FORGE_HOME, model: str(flags.model), planner: str(flags.planner) }));
     }
     case "ado": {
