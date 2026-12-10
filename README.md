@@ -48,22 +48,163 @@ permissions and model gateway.
 
 ## Install
 
-Requirements: Node ≥ 20, git, OpenCode (`opencode-ai`; tested on 1.19.6 and the 2026-11 dev build). Forge renders
-its agents in the format your OpenCode applies. It checks, with OpenCode itself, that the permission rules are
-enforced, and falls back to the other format (v1/v2) if they are not.
-You also need your API-gateway provider, with the GPT-6 Luna model, configured in OpenCode. For PR comments, OpenCode
-needs an Azure DevOps MCP server connected (for example Microsoft's `@azure-devops/mcp`).
+Installing takes about five minutes. Forge installs into **one repository at a time**: it only adds files under that
+repository's `.opencode/`, keeps them out of git, and uninstalls without a trace. Your other repositories and your
+OpenCode setup are not touched (see [It won't break your existing OpenCode setup](#it-wont-break-your-existing-opencode-setup)).
+
+### 1. Dependencies
+
+Forge itself has **no npm dependencies**: it is plain Node.js and runs from its own folder. What it needs on the machine:
+
+| Needed | Version | Why | Check |
+|---|---|---|---|
+| **Node.js** | 20 or newer | Runs the installer and Forge's CLI | `node --version` |
+| **git** | 2.26 or newer | Forge creates a branch per run and commits each verified task | `git --version` |
+| **OpenCode** (`opencode-ai`) | 1.x (tested on 1.19.6 and the 2026-11 dev build) | Forge is a set of OpenCode agents | `opencode --version` |
+| **A model provider in OpenCode** | — | The agents need a model. By default Forge looks for a model with `luna` in its id (GPT-6 Luna on the company gateway) | `opencode models` lists it |
+| **Access to this GitHub repository** | — | The repository is private, so your machine must be signed in to GitHub (step 2) | `git ls-remote https://github.com/TeresDev/oc-forge.git` |
+
+Optional, only for the features that use them:
+
+| Optional | Used by | Without it |
+|---|---|---|
+| **Azure DevOps MCP server** in OpenCode (Microsoft's `@azure-devops/mcp`) | PR comments (`/forge-review`), finding/creating PRs, `/forge-ticket`, `/forge-ci`, `/forge-wiki`, `/forge-address-review` | Everything else works; reviews are written to `.forge/reviews/` for you to post |
+| **Obsidian vault** (company Confluence notes, past OpenCode sessions) | Team memory: planner briefings, reviewer context, `/forge-memory` | Forge plans from the repository alone |
+| **GitHub CLI** (`gh`) | Only to sign in to GitHub for step 2 | Use an SSH key instead |
+
+Don't have them yet?
+- **Node.js:** install the LTS from [nodejs.org](https://nodejs.org) (or `nvm install --lts`).
+- **OpenCode:** `npm install -g opencode-ai`, or see [opencode.ai](https://opencode.ai) for other installers. Start it
+  once and connect your model provider: `opencode providers login`, or the provider block your team uses in
+  `opencode.json`. `opencode models` should then list the model you want Forge to use.
+
+Tested on Linux. The code handles macOS and Windows paths (the Obsidian registry, shells for checks), but CI only runs
+on Linux, so treat macOS and Windows as untested.
+
+### 2. Get access to the repository (private)
+
+Use whichever your machine already has:
+
+```bash
+# Option 1: GitHub CLI — signs git in over HTTPS
+gh auth login            # choose GitHub.com, HTTPS, sign in with the browser
+gh auth setup-git        # lets git (and npx) use that login
+
+# Option 2: an SSH key already added to your GitHub account
+ssh -T git@github.com    # should greet you by username
+```
+
+Check: `git ls-remote https://github.com/TeresDev/oc-forge.git` prints a list of refs instead of asking for a password.
+
+### 3. Install Forge into a repository
+
+Pick **one** way. Both install the same thing; the clone is easier to update and works behind proxies that block `npx`.
+
+**A. Straight from GitHub with `npx`** (nothing to keep around afterwards):
 
 ```bash
 cd <your repo>
-npx github:TeresDev/oc-forge install --dry-run   # shows every file it would add, and any name clashes; writes nothing
-npx github:TeresDev/oc-forge install             # into this repository's .opencode/, local to you
-npx github:TeresDev/oc-forge doctor              # checks node, git, opencode, models, Azure DevOps MCP, and that OpenCode loads
-npx github:TeresDev/oc-forge uninstall           # removes everything it added; the repo is left exactly as before
+npx --yes github:TeresDev/oc-forge install --dry-run   # shows every file it would add and any name clashes; writes nothing
+npx --yes github:TeresDev/oc-forge install
 ```
 
-Restart OpenCode after installing. `--global` installs into `~/.config/opencode/` for every repository instead. Try
-it per project first: a project install only affects that one repository.
+**B. From a clone** (recommended for regular use):
+
+```bash
+git clone https://github.com/TeresDev/oc-forge.git ~/tools/oc-forge     # once (or the git@github.com:… SSH URL)
+cd <your repo>
+node ~/tools/oc-forge/bin/oc-forge.mjs install --dry-run
+node ~/tools/oc-forge/bin/oc-forge.mjs install
+```
+(`--dir <your repo>` instead of `cd` works too.)
+
+The installer asks OpenCode which models you have and pins the Luna model for Forge's agents. If that isn't the
+model you want, or you have none with `luna` in its id, name it yourself:
+
+```bash
+… install --model <provider>/<model> --planner <provider>/<stronger-model>
+```
+`--planner` is optional: without it the planner uses whatever model you select in OpenCode (see [Models](#models)).
+
+When it finishes, the installer has already re-checked everything with OpenCode (and rolled back if anything was off).
+
+### 4. Check it and start
+
+```bash
+npx --yes github:TeresDev/oc-forge doctor        # or: node ~/tools/oc-forge/bin/oc-forge.mjs doctor
+```
+Every line should be ✓. Two `!` lines are normal if you don't use Azure DevOps: "origin is not an Azure DevOps
+remote" and "could not confirm an Azure DevOps MCP server".
+
+Then **restart OpenCode** in that repository and either press **Tab** until the agent is `forge`, or type:
+
+```
+/forge Add a /health endpoint that returns {"status":"ok"} with a test
+```
+
+You'll see it launch its agents (planner, critic, builders, reviewers) as it goes. It finishes with a summary: the branch it built on
+(`forge/<run id>`), one commit per task, the run checks, the review and a report under `.forge/runs/<run id>/`. If the
+request leaves a decision open, it stops first with numbered questions; answer in the chat (or say "use the defaults").
+Forge leaves you checked out on its branch and never changes the branch you started from; review the commits and merge
+the Forge branch when you're happy with it.
+
+### Updating
+
+- **Clone (B):** `git -C ~/tools/oc-forge pull`, then run `install` again in each repository. Reinstalling updates
+  Forge's files in place and keeps your Forge settings (`.opencode/forge/forge.json`).
+- **npx (A):** run the same `npx --yes github:TeresDev/oc-forge install` again.
+
+### Uninstall
+
+```bash
+npx --yes github:TeresDev/oc-forge uninstall     # or: node ~/tools/oc-forge/bin/oc-forge.mjs uninstall
+```
+This removes every file Forge added and its `.git/info/exclude` entries, restores anything `--force` replaced, and
+leaves the repository as it was. Forge's own work stays: the `forge/<run id>` branches and their commits are ordinary
+git branches, and `.forge/` (run records, git-excluded) can be deleted by hand.
+
+### Install for every repository (`--global`)
+
+`install --global` puts Forge in `~/.config/opencode/` for every repository you open. Try a project install first;
+`uninstall --global` reverses it.
+
+### Optional: Azure DevOps
+
+Forge talks to Azure DevOps through an MCP server you configure in OpenCode; it never edits your `opencode.json` for
+you. With Microsoft's server, add this to `opencode.json` (in the repository or `~/.config/opencode/`):
+
+```json
+{
+  "mcp": {
+    "azure-devops": {
+      "type": "local",
+      "command": ["npx", "-y", "@azure-devops/mcp", "<your-organisation>"],
+      "enabled": true
+    }
+  }
+}
+```
+Sign-in follows that server's documentation. `opencode mcp list` should then show it, and `doctor` turns both
+Azure DevOps lines into ✓ in a repository whose `origin` is on Azure DevOps.
+
+### Optional: Obsidian vault (team memory)
+
+Nothing to configure if Obsidian is installed and the vault is open or was the last one used: Forge finds it through
+Obsidian's own registry. Otherwise set `FORGE_VAULT=/path/to/vault` or `memory.vault` in `forge.json`. Check with
+`node .opencode/forge/bin/forge.mjs memory status`. See [Team memory](#team-memory-your-obsidian-vault).
+
+### Troubleshooting
+
+| Message | Fix |
+|---|---|
+| `npx` or `git` asks for a GitHub username/password, or "Repository not found" | Step 2: the repository is private. |
+| `No model matching "luna" in opencode models` | Configure your provider in OpenCode first, or pass `--model <provider>/<model>`. |
+| `Could not list models with opencode models` / `opencode: not found` | OpenCode isn't on your PATH. Install it, or point Forge at it: `FORGE_OPENCODE_BIN=/path/to/opencode`. |
+| `Nothing was installed: these Forge names are already used…` | Something of yours already uses a `forge…` name; the installer lists it and writes nothing. Rename yours, or use `--force` for files at Forge's exact paths (backed up; uninstall restores them). |
+| `OpenCode already fails to load its configuration here` | Your existing OpenCode config is broken before Forge is added. Fix it first; Forge won't add to a setup it can't check. |
+| `The working tree has uncommitted changes` when a run starts | Commit or stash first, so every change Forge makes can be attributed to a task. |
+| The `forge` agent or `/forge` commands don't appear | Restart OpenCode in the repository you installed into. |
+| A headless run (`opencode run`) ends with questions | It needs a decision. Answer in an interactive session, or set `"plan": {"askUser": false}` in `forge.json`. |
 
 ### What changes in OpenCode
 
@@ -279,7 +420,7 @@ State is written atomically after each transition, so `/forge-resume` picks up e
 ## Development
 
 ```bash
-npm test                                   # 77 unit/integration tests (real git repos, real processes)
+npm test                                   # 95 unit/integration tests (real git repos, real processes)
 OPENCODE_BIN=$(which opencode) npm run test:e2e
 ```
 The e2e suite runs the **real OpenCode binary** against a mock OpenAI-compatible API gateway and a mock Azure DevOps MCP server. It proves that:
