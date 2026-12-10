@@ -36,10 +36,12 @@ PLANS
   forge plan accept [runId] [--allow-dirty] lock the plan, create the run branch
   forge plan append <runId>                append a batch of tasks (JSON array on stdin) to a plan being written
   forge plan amend <runId> <tasks.json> [--dry-run]   append tasks to an accepted plan
+  forge plan revise <runId> <tasks.json> [--dry-run]  rewrite unfinished (pending/failed/blocked) tasks of an accepted plan
   forge plan show [runId]
 
 TASKS
   forge advance [runId] | --goal '<idea>' [--context '…']
+  forge answer <runId> [--text '…']        record the user's answer to the questions advance asked (text on stdin)
                                            run every deterministic step and print which agents to launch next
   forge task next [runId] [--start]        what to do next: build | commit | wait | complete | blocked
                                            (--start also starts the tasks it hands out and prints their briefs)
@@ -128,6 +130,12 @@ async function main(argv) {
     const r = await advance(root, id, cfg);
     out(r);
     return r.stop ? 1 : 0;
+  }
+  if (group === "answer") {
+    const { answerQuestion } = await import("../lib/pilot.mjs");
+    const id = R.resolveRunId(root, cmd);
+    const text = flags.text !== undefined ? String(flags.text) : flags.file ? fs.readFileSync(path.resolve(root, String(flags.file)), "utf8") : readStdin();
+    return out(answerQuestion(root, id, text));
   }
   if (group === "guide") {
     const { parseTemplate, renderGuide } = await import("../lib/install.mjs");
@@ -238,6 +246,11 @@ async function main(argv) {
       const [id, file] = need(rest, 2, "forge plan amend <runId> <tasks.json> [--dry-run]");
       const r = R.amendPlan(root, id, readJson(path.resolve(root, file)), cfg, { dryRun: Boolean(flags["dry-run"]) });
       return out({ runId: id, ...r, ...(flags["dry-run"] ? {} : { next: R.nextAction(root, id, cfg) }) });
+    }
+    case "plan revise": {
+      const [id, file] = need(rest, 2, "forge plan revise <runId> <tasks.json> [--dry-run]");
+      const r = R.revisePlanTasks(root, id, readJson(path.resolve(root, file)), cfg, { dryRun: Boolean(flags["dry-run"]) });
+      return out({ runId: id, ...r });
     }
     case "plan append": {
       const [id] = need(rest, 1, "forge plan append <runId> (JSON array of tasks on stdin or --file)");

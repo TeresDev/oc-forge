@@ -67,6 +67,11 @@ ranking, fix tasks, the report — and stops only when agents are needed. Act on
   If a `forge-builder` replied `BLOCKED: <reason>`, record it in the same shell command, before advancing:
   `{{FORGE}} task fail <runId> <taskId> --reason '<reason>' ; {{FORGE}} advance <runId>`.
   If the output has an `also` instruction, do it in the same message as the launches.
+- **`question`** — the run needs a decision only the user can make (the planner's open questions, plan problems the
+  agents could not resolve, or tasks that failed every attempt). Ask the user every item in `questions` in your reply —
+  numbered, each with its `context` and suggested `default` — then END YOUR TURN and wait. When the user answers, run
+  `{{FORGE}} answer <runId> <<'FORGE_TEXT'` + the answer verbatim + `FORGE_TEXT` + ` ; {{FORGE}} advance <runId>` as one
+  shell command and carry on. ("Go with the defaults" is a valid answer: pass it on as is.)
 - **`post`** — post the review comments to the pull request exactly as `then` describes, then advance again.
 - **`stop`** — the run cannot continue (`reason` says why, e.g. uncommitted changes or a plan that stays invalid).
   Report the reason to the user and stop.
@@ -77,7 +82,8 @@ ranking, fix tasks, the report — and stops only when agents are needed. Act on
 the loop along: `advance` already did everything that can be done without an agent.
 
 ## Rules
-- Do not stop to ask the user questions mid-run; make the conservative choice and note it in your report.
+- Ask the user only what a `question` step gives you; for anything else make the conservative choice and note it in
+  your report.
 - Never work around a step the CLI rejects. Read the error; it tells you what is missing.
 - Never push, merge or delete branches yourself; the integrator handles pushing and the PR.
 

@@ -37,7 +37,7 @@ export function normalizePlan(plan) {
     if (!isPlainObject(t)) continue;
     t.kind ??= "code";
     t.files = isPlainObject(t.files) ? t.files : {};
-    for (const k of ["create", "modify", "read"]) t.files[k] = Array.isArray(t.files[k]) ? t.files[k] : [];
+    for (const k of ["create", "modify", "read", "generated"]) t.files[k] = Array.isArray(t.files[k]) ? t.files[k] : [];
     t.dependsOn = Array.isArray(t.dependsOn) ? t.dependsOn : [];
     t.instructions = Array.isArray(t.instructions) ? t.instructions : [];
     t.acceptance = Array.isArray(t.acceptance) ? t.acceptance : [];
@@ -62,6 +62,30 @@ export function writesOf(task) {
   return [...(task.files?.create ?? []), ...(task.files?.modify ?? [])];
 }
 
+/** Globs of files the task's scripts generate (e.g. rendered images); exempt from the file limit, committed with the task. */
+export function generatedOf(task) {
+  return task.files?.generated ?? [];
+}
+
+/** The literal directory a generated glob is confined to ("assets/sprites/**" -> "assets/sprites/"). */
+export function globDir(glob) {
+  const lit = normPath(glob).split(/[*?[{]/)[0];
+  return lit.slice(0, lit.lastIndexOf("/") + 1);
+}
+
+/** Could two tasks write the same file? Explicit files, plus anything under either task's generated globs. */
+export function writeOverlap(a, b) {
+  const wa = writesOf(a).map(normPath);
+  const wb = writesOf(b).map(normPath);
+  const shared = wa.filter((f) => wb.includes(f));
+  const ga = generatedOf(a);
+  const gb = generatedOf(b);
+  for (const f of wb) if (ga.length && matchesAny(f, ga)) shared.push(f);
+  for (const f of wa) if (gb.length && matchesAny(f, gb)) shared.push(f);
+  for (const x of ga.map(globDir)) for (const y of gb.map(globDir)) if (x.startsWith(y) || y.startsWith(x)) shared.push(x.length > y.length ? x : y);
+  return [...new Set(shared)];
+}
+
 /**
  * Validate a plan against the schema and the granularity limits in `cfg.plan`.
  * `settled`: ids of tasks that are already done — later tasks may write their files without
@@ -81,6 +105,9 @@ export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null,
   }
   const plan = normalizePlan(rawPlan);
 
+  if (Array.isArray(rawPlan.questions) && rawPlan.questions.length) {
+    warn("questions", `${rawPlan.questions.length} open question(s) for the user. Forge asks them before the plan is accepted; tasks may wait until they are answered.`);
+  }
   if (!nonEmptyString(plan.goal)) err("goal", "Missing `goal`: one sentence describing what the whole run delivers.");
   if (!Array.isArray(rawPlan.tasks) || plan.tasks.length === 0) {
     err("tasks", "The plan needs at least one task.");
@@ -156,20 +183,18 @@ export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null,
   // the scope check cannot attribute the change.
   if (!cycle) {
     const ancestors = ancestorMap(plan.tasks.filter(isPlainObject));
-    const writers = new Map();
-    for (const t of plan.tasks.filter(isPlainObject)) {
-      for (const f of writesOf(t)) {
-        const key = normPath(f);
-        for (const other of writers.get(key) ?? []) {
-          const ordered = settled.has(other.id) || settled.has(t.id) || ancestors.get(t.id)?.has(other.id) || ancestors.get(other.id)?.has(t.id);
-          if (!ordered) {
-            err(`tasks (${other.id}, ${t.id})`, `Both write "${f}" but neither depends on the other. Add dependsOn so they run in order.`);
-          }
-          if ((t.files.create ?? []).map(normPath).includes(key) && (other.files.create ?? []).map(normPath).includes(key)) {
-            err(`tasks (${other.id}, ${t.id})`, `Both create "${f}". Only one task can create a file; the other should modify it.`);
-          }
+    const list = plan.tasks.filter((t) => isPlainObject(t) && isPlainObject(t.files));
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const [other, t] = [list[i], list[j]];
+        const shared = writeOverlap(other, t);
+        if (!shared.length) continue;
+        const ordered = settled.has(other.id) || settled.has(t.id) || ancestors.get(t.id)?.has(other.id) || ancestors.get(other.id)?.has(t.id);
+        if (!ordered) {
+          err(`tasks (${other.id}, ${t.id})`, `Both write "${shared[0]}" but neither depends on the other. Add dependsOn so they run in order.`);
         }
-        writers.set(key, [...(writers.get(key) ?? []), t]);
+        const createdBoth = (other.files.create ?? []).map(normPath).filter((f) => (t.files.create ?? []).map(normPath).includes(f));
+        for (const f of createdBoth) err(`tasks (${other.id}, ${t.id})`, `Both create "${f}". Only one task can create a file; the other should modify it.`);
       }
     }
   }
@@ -241,10 +266,13 @@ function validateFiles(t, label, limits, err, warn) {
   const create = t.files.create;
   const modify = t.files.modify;
   const all = [...create, ...modify];
-  if (all.length === 0) {
+  const hard = limits.hardMaxFilesPerTask ?? limits.maxFilesPerTask;
+  if (all.length === 0 && t.files.generated.length === 0) {
     err(label, "`files.create` and `files.modify` are both empty. List every file the task will write.");
+  } else if (all.length > hard) {
+    err(label, `The task writes ${all.length} files; the limit is ${hard}. Split it so each task touches fewer files.`);
   } else if (all.length > limits.maxFilesPerTask) {
-    err(label, `The task writes ${all.length} files; the limit is ${limits.maxFilesPerTask}. Split it so each task touches fewer files.`);
+    warn(label, `The task writes ${all.length} files (more than ${limits.maxFilesPerTask}). Fine for one change that spans files (a model, its serializer and their test); split it if it is really several jobs.`);
   }
   const seen = new Set();
   for (const [kind, list] of [["create", create], ["modify", modify], ["read", t.files.read]]) {
@@ -254,12 +282,24 @@ function validateFiles(t, label, limits, err, warn) {
       const problem = pathProblem(f);
       if (problem) return err(at, `"${f}" ${problem}`);
       if (kind !== "read") {
-        if (/[*?]/.test(f)) return err(at, `"${f}" is a glob. Name each file explicitly.`);
+        if (/[*?]/.test(f)) return err(at, `"${f}" is a glob. Name each file explicitly (only \`files.generated\` takes globs).`);
         if (matchesAny(normPath(f), limits_denied(limits))) err(at, `"${f}" is a protected path (see plan.deniedPaths) and cannot be written by a task.`);
         if (seen.has(normPath(f))) err(at, `"${f}" is listed twice.`);
         seen.add(normPath(f));
       }
     });
+  }
+  t.files.generated.forEach((g, j) => {
+    const at = `${label}.files.generated[${j}]`;
+    if (!nonEmptyString(g)) return err(at, "Generated-file globs must be non-empty strings.");
+    const problem = pathProblem(g);
+    if (problem) return err(at, `"${g}" ${problem}`);
+    const dir = globDir(g);
+    if (!dir) return err(at, `"${g}" must be confined to a folder (e.g. "assets/sprites/**"), not the whole repository.`);
+    if (matchesAny(dir, limits_denied(limits)) || matchesAny(`${dir}x`, limits_denied(limits))) err(at, `"${g}" covers a protected path (see plan.deniedPaths).`);
+  });
+  if (t.files.generated.length && !(t.instructions ?? []).some((s) => typeof s === "string" && /\b(run|generat|render|export|build)/i.test(s))) {
+    warn(label, "`files.generated` is set but no instruction says which command produces those files.");
   }
   if (t.files.read.length > 15) warn(label, `${t.files.read.length} files to read. A builder with that much context is more likely to drift.`);
 }

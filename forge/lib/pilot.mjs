@@ -17,6 +17,63 @@ import { formatValidation } from "./plan.mjs";
 const MAX_PLAN_ROUNDS = 3;
 const MAX_CRITIQUE_ROUNDS = 2;
 const MAX_VERIFIER_LAUNCHES = 2;
+const MAX_PLAN_QUESTION_ROUNDS = 2;
+
+// ------------------------------------------------------------------ questions for the user
+// The plan is what everything else runs off, so a decision only the user can make is asked, not guessed: questions the
+// planner raises, plan-critic issues it marks `needsUser` or that stay open after the revision rounds, and tasks that
+// end blocked. `advance` returns {phase: "question"}; the orchestrator asks, the user answers, `forge answer` stores the
+// answer and the next `advance` hands it to the planner. With plan.askUser=false nothing is asked.
+
+const askOn = (cfg) => cfg.plan?.askUser !== false;
+
+function relRunDir(root, runId) {
+  return path.relative(root, runDir(root, runId)).split(path.sep).join("/");
+}
+
+function askUser(root, runId, F, source, items) {
+  const question = { source, items: items.map((q, i) => ({ id: `Q${i + 1}`, ...q })), askedAt: new Date().toISOString() };
+  setPilot(root, runId, { question });
+  return questionResponse(runId, F, question);
+}
+
+function questionResponse(runId, F, question) {
+  return {
+    phase: "question",
+    questions: question.items,
+    then:
+      `Ask the user these questions now, in your reply: number them, and give each one's \`context\` and \`default\` (if any) ` +
+      `in plain words. Then END YOUR TURN and wait for the answer — do not launch agents or run more commands. ` +
+      `When the user answers, run ONE shell command: \`${F} answer ${runId} <<'FORGE_TEXT'\` + a new line + the user's answer ` +
+      `verbatim + a new line + \`FORGE_TEXT\` + \` ; ${F} advance ${runId}\`, and carry on with what advance returns. ` +
+      `If the user says to go with the defaults, answer \`Use the suggested defaults.\``,
+  };
+}
+
+/** Store the user's answer to the pending question; the next `advance` gives it to the planner. */
+export function answerQuestion(root, runId, text) {
+  const answer = String(text ?? "").trim();
+  if (!answer) throw new ForgeError("The answer is empty. Pass the user's answer on stdin or with --text.");
+  const state = R.loadState(root, runId);
+  const q = state.pilot?.question;
+  if (!q) throw new ForgeError(`Run ${runId} has no open question for the user.`);
+  const at = new Date().toISOString();
+  const file = path.join(runDir(root, runId), "answers.md");
+  const block =
+    `## ${at} — ${q.source === "blocked" ? "blocked tasks" : q.source === "critic" ? "plan-critic issues" : "planner questions"}\n\n` +
+    q.items.map((i) => `- **${i.id}${i.taskId ? ` (${i.taskId})` : ""}:** ${i.question}${i.default ? `\n  - Suggested default: ${i.default}` : ""}`).join("\n") +
+    `\n\n**User's answer:**\n\n${answer}\n\n`;
+  fs.appendFileSync(file, (fs.existsSync(file) ? "" : `# Answers from the user — Forge run ${runId}\n\n`) + block);
+  R.mutateState(root, runId, (s) => {
+    const p = s.pilot ?? {};
+    s.pilot = { ...p, question: null, pendingAnswer: { source: q.source, items: q.items, answer }, answers: [...(p.answers ?? []), { source: q.source, at }] };
+  });
+  return { runId, recorded: q.items.length, answers: path.relative(root, file).split(path.sep).join("/"), next: `Run \`${forgeInvocation(root)} advance ${runId}\`.` };
+}
+
+const qaText = (items, answer) =>
+  items.map((i) => `- ${i.id}${i.taskId ? ` (${i.taskId})` : ""}: ${i.question}${i.default ? ` [suggested default: ${i.default}]` : ""}`).join("\n") +
+  `\nThe user's answer (follow it exactly; it overrides your earlier assumptions):\n${answer}`;
 
 /** Run a vault operation if memory is on and a vault is configured; never fails the run. */
 function vault(cfg, fn, { write = false } = {}) {
@@ -58,6 +115,11 @@ export async function advance(root, runId, cfg) {
       }
       return { runId, ...r, ...(notes.length ? { notes } : {}) };
     };
+    if (state.pilot?.question) {
+      if (askOn(cfg)) return wrap(questionResponse(runId, F, state.pilot.question));
+      setPilot(root, runId, { question: null }); // asking was switched off since: carry on without an answer
+      continue;
+    }
     if (state.status === "planning") {
       const r = planning(root, runId, cfg, state, F, notes);
       if (r) return wrap(r);
@@ -102,6 +164,9 @@ function plannerContext(root, runId, state, cfg) {
     );
   }
   if (state.context) parts.push(state.context);
+  if (fs.existsSync(path.join(runDir(root, runId), "answers.md"))) {
+    parts.push(`The user answered questions about this run: \`${relRunDir(root, runId)}/answers.md\`. Follow those answers.`);
+  }
   if (state.pilot?.memory && state.pilot.memory !== "none") parts.push(`Team memory briefing: \`${state.pilot.memory}\`.`);
   return parts.join("\n");
 }
@@ -118,6 +183,28 @@ function planning(root, runId, cfg, state, F, notes) {
     });
     setPilot(root, runId, { memory: r.file ?? "none" });
     state = R.loadState(root, runId);
+  }
+  // The user answered planner questions or plan-critic issues: the planner revises the plan with the answers.
+  const pending = pilot.pendingAnswer;
+  if (pending && pending.source !== "blocked") {
+    const critiqueRounds = pending.source === "critic" ? MAX_CRITIQUE_ROUNDS - 1 : 0; // one more critique after the revision
+    setPilot(root, runId, { pendingAnswer: null, planRounds: 1, critiqueRounds });
+    const ctx = plannerContext(root, runId, R.loadState(root, runId), cfg);
+    return {
+      phase: "plan",
+      launch: [
+        {
+          agent: "forge-planner",
+          prompt:
+            `Plan Forge run \`${runId}\`. Goal: ${state.goal}\n${ctx ? `${ctx}\n` : ""}` +
+            `The user answered the open ${pending.source === "critic" ? "plan issues" : "questions"}:\n${qaText(pending.items, pending.answer)}\n` +
+            `Update \`${relPlan}\` to follow these answers: remove the \`questions\` field, bake each decision into ` +
+            `\`context.conventions\` and the instructions of the tasks it affects, and write any missing tasks (for more than 8, ` +
+            `in batches of at most 8 with \`${F} plan append ${runId}\`). Make \`${F} plan validate ${runId}\` pass.`,
+        },
+      ],
+      then: thenLaunch(runId, F),
+    };
   }
   const rounds = pilot.planRounds ?? 0;
   const planner = (prompt) => {
@@ -145,6 +232,28 @@ function planning(root, runId, cfg, state, F, notes) {
         `\`${F} plan append ${runId}\` (JSON array on stdin) — a single very long output gets cut off.`,
     );
   }
+  // The planner wrote questions only the user can answer (normally with `"tasks": []`): ask before designing on guesses.
+  const raw = readJsonIfExists(planFile, {});
+  const questions = Array.isArray(raw?.questions) ? raw.questions.filter(Boolean) : [];
+  if (questions.length) {
+    const items = questions.slice(0, 8).map((q) =>
+      typeof q === "string" ? { question: q } : { question: String(q.question ?? q.q ?? JSON.stringify(q)), ...(q.why ? { context: String(q.why) } : {}), ...(q.options ? { options: q.options } : {}), ...(q.default ? { default: String(q.default) } : {}) },
+    );
+    const asked = pilot.planQuestionRounds ?? 0;
+    if (askOn(cfg) && asked < MAX_PLAN_QUESTION_ROUNDS) {
+      setPilot(root, runId, { planQuestionRounds: asked + 1 });
+      return askUser(root, runId, F, "planner", items);
+    }
+    // Cannot ask (asking is off, or the planner keeps asking): the planner decides, using its suggested defaults.
+    const decided = pilot.questionsDecided ?? 0;
+    if (decided >= 2) return { stop: true, reason: `The planner keeps writing questions into ${relPlan} instead of a plan: ${items.map((q) => q.question).join(" | ")}` };
+    setPilot(root, runId, {
+      questionsDecided: decided + 1,
+      pendingAnswer: { source: "planner", items: items.map((q, i) => ({ id: `Q${i + 1}`, ...q })), answer: "The user is not available. Decide each question yourself — use your suggested default — and list these decisions in your reply." },
+    });
+    notes.push(`The planner's question(s) were decided without the user: ${items.map((q) => q.question).join(" | ")}`);
+    return planning(root, runId, cfg, R.loadState(root, runId), F, notes);
+  }
   const v = R.validateRunPlan(root, runId, cfg);
   if (v.errors.length) {
     if (rounds >= MAX_PLAN_ROUNDS) return { stop: true, reason: `The plan is still invalid after ${rounds} planning rounds:\n${formatValidation(v)}` };
@@ -163,11 +272,26 @@ function planning(root, runId, cfg, state, F, notes) {
       notes.push("The plan critic did not record a verdict for the latest plan; accepted without it.");
     } else if (c.verdict === "revise") {
       const blocking = c.issues.filter((i) => i.severity === "blocking");
+      const asItem = (i) => ({ ...(i.taskId ? { taskId: i.taskId } : {}), question: i.question ?? i.problem ?? i.issue ?? "", ...(i.question && i.problem ? { context: i.problem } : {}), ...(i.suggestion ? { default: i.suggestion } : {}) });
+      const asked = pilot.planQuestionRounds ?? 0;
+      const canAsk = askOn(cfg) && asked < MAX_PLAN_QUESTION_ROUNDS;
+      const forUser = blocking.filter((i) => i.needsUser);
+      // Issues the critic says only the user can decide go to the user straight away, not to another planner guess.
+      if (forUser.length && canAsk) {
+        setPilot(root, runId, { planQuestionRounds: asked + 1 });
+        return askUser(root, runId, F, "critic", forUser.map(asItem));
+      }
       if (cr < MAX_CRITIQUE_ROUNDS && rounds < MAX_PLAN_ROUNDS + MAX_CRITIQUE_ROUNDS) {
         return planner(
           `Revise \`${relPlan}\` (Forge run \`${runId}\`) to resolve these plan-critic issues, keeping \`${F} plan validate ${runId}\` passing:\n` +
-            blocking.map((i) => `- ${i.taskId ? `${i.taskId}: ` : ""}${i.problem ?? i.issue ?? ""}${i.suggestion ? ` (suggestion: ${i.suggestion})` : ""}`).join("\n"),
+            blocking.map((i) => `- ${i.taskId ? `${i.taskId}: ` : ""}${i.problem ?? i.issue ?? ""}${i.suggestion ? ` (suggestion: ${i.suggestion})` : ""}`).join("\n") +
+            (forUser.length ? "\nThe user cannot be asked: decide the issues that need a user decision yourself, and list those decisions in your reply." : ""),
         );
+      }
+      // The planner could not resolve them in the revision rounds: the user decides.
+      if (canAsk) {
+        setPilot(root, runId, { planQuestionRounds: asked + 1 });
+        return askUser(root, runId, F, "critic", blocking.map(asItem));
       }
       acceptOpenCritique = true;
       notes.push(`Accepted with ${blocking.length} open plan-critic issue(s) after ${cr} critique rounds: ${blocking.map((i) => i.problem ?? i.issue).join(" | ")}`);
@@ -184,8 +308,47 @@ function planning(root, runId, cfg, state, F, notes) {
 // ------------------------------------------------------------------ building
 
 async function building(root, runId, cfg, F, notes) {
-  const state = R.loadState(root, runId);
-  const pilot = state.pilot ?? {};
+  let state = R.loadState(root, runId);
+  let pilot = state.pilot ?? {};
+  const relDir = relRunDir(root, runId);
+  const reviseFile = path.join(runDir(root, runId), "revise.json");
+  // 0a. The planner rewrote blocked tasks after the user's answer: apply the revision.
+  if (pilot.revising) {
+    setPilot(root, runId, { revising: false });
+    if (fs.existsSync(reviseFile)) {
+      try {
+        const r = R.revisePlanTasks(root, runId, readJson(reviseFile), cfg);
+        notes.push(`Revised task(s) ${r.revised.join(", ")} with the user's answer.`);
+      } catch (e) {
+        notes.push(`The planner's revision of the blocked tasks was rejected: ${e.message}`);
+      }
+      fs.renameSync(reviseFile, path.join(runDir(root, runId), `revise-${Date.now()}.json`));
+    } else notes.push("The planner wrote no revision for the blocked tasks.");
+    return "again";
+  }
+  // 0b. The user answered how to unblock tasks: the planner rewrites them.
+  if (pilot.pendingAnswer?.source === "blocked") {
+    const pa = pilot.pendingAnswer;
+    setPilot(root, runId, { pendingAnswer: null, revising: true });
+    return {
+      phase: "revise",
+      launch: [
+        {
+          agent: "forge-planner",
+          prompt:
+            `Tasks of Forge run \`${runId}\` (plan already accepted) ended blocked. Their failures are in \`${F} run status ${runId}\` ` +
+            `and the task folders under \`${relDir}/tasks/\`.\n${qaText(pa.items, pa.answer)}\n` +
+            `Write the revised tasks — complete task objects with the SAME ids, following the user's answer — as a JSON array to ` +
+            `\`${relDir}/revise.json\`. You may add new tasks (new ids, e.g. R1) and you may revise pending tasks that depend on ` +
+            `them; never include tasks that are done. If the user said to drop a task, leave it out. Make ` +
+            `\`${F} plan revise ${runId} ${relDir}/revise.json --dry-run\` pass.`,
+        },
+      ],
+      then: thenLaunch(runId, F),
+    };
+  }
+  state = R.loadState(root, runId);
+  pilot = state.pilot ?? {};
   const verifiers = [];
   const launches = { ...(pilot.verifierLaunches ?? {}) };
   // 1. Close out every task whose builder (or verifier) has come back.
@@ -220,6 +383,29 @@ async function building(root, runId, cfg, F, notes) {
   }
   if (n.action === "commit" || n.action === "wait") return "again";
   if (n.action === "blocked") {
+    // Nothing else can run. Tasks that failed every attempt usually mean the brief is wrong or ambiguous: ask the user
+    // how to proceed (once per task) before giving up on them.
+    const plan = R.loadPlan(root, runId);
+    const fresh = plan.tasks.filter((t) => state.tasks[t.id]?.status === "blocked" && !(pilot.askedBlocked ?? []).includes(t.id));
+    if (fresh.length && askOn(cfg)) {
+      setPilot(root, runId, { askedBlocked: [...(pilot.askedBlocked ?? []), ...fresh.map((t) => t.id)] });
+      return askUser(
+        root,
+        runId,
+        F,
+        "blocked",
+        fresh.map((t) => {
+          const ts = state.tasks[t.id];
+          const why = [...new Set((ts.history ?? []).flatMap((h) => h.failures ?? []))].join("\n").slice(-900);
+          const waiting = plan.tasks.filter((x) => x.dependsOn.includes(t.id)).map((x) => x.id);
+          return {
+            taskId: t.id,
+            question: `Task ${t.id} "${t.title}" failed all ${ts.attempts} attempts${waiting.length ? ` (${waiting.join(", ")} wait on it)` : ""}. How should it be done — or should it be dropped?`,
+            context: `Objective: ${t.objective}\nWhy it failed:\n${why || "no failure details recorded"}`,
+          };
+        }),
+      );
+    }
     const msg = `Blocked: ${n.message}`;
     if (!notes.includes(msg)) notes.push(msg);
   }

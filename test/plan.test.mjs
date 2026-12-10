@@ -25,10 +25,46 @@ test("normalisation fills defaults without mutating the input", () => {
   assert.equal(r.plan.tasks[1].acceptance[0].check.expectExit, 0);
 });
 
-test("a task writing more files than allowed is rejected", () => {
+test("file limit: a few extra files only warn, past the hard limit is rejected", () => {
   const p = samplePlan();
-  p.tasks[0].files.create = ["a.js", "b.js", "c.js", "d.js"];
-  hasError(p, /writes 4 files; the limit is 3/);
+  p.tasks[0].files.create = ["a.js", "b.js", "c.js", "d.js", "e.js", "f.js", "g.js"];
+  const r = validatePlan(p, C);
+  assert.deepEqual(r.errors, []);
+  assert.ok(r.warnings.some((w) => /writes 7 files \(more than 6\)/.test(w.message)));
+  p.tasks[0].files.create = Array.from({ length: 13 }, (_, i) => `f${i}.js`);
+  hasError(p, /writes 13 files; the limit is 12/);
+});
+
+test("files.generated: folder globs that don't count toward the limit, and must be ordered when they overlap", () => {
+  const p = samplePlan();
+  p.tasks[0].files.generated = ["assets/sprites/**"];
+  p.tasks[0].instructions.push("Run `sh tools/render.sh` to render the sprites.");
+  assert.deepEqual(errorsOf(p), []);
+  for (const bad of ["**/*.png", "*.png", "../out/**"]) {
+    const q = samplePlan();
+    q.tasks[0].files.generated = [bad];
+    hasError(q, /generated\[0\]/);
+  }
+  const q = samplePlan();
+  q.tasks[0].files.generated = [".git/**"];
+  hasError(q, /protected path/);
+  // Two independent tasks generating into the same folder, or writing a file inside the other's generated folder.
+  const o = samplePlan();
+  o.tasks[1].dependsOn = [];
+  o.tasks[0].files.generated = ["assets/**"];
+  o.tasks[1].files.generated = ["assets/sprites/**"];
+  hasError(o, /tasks \(T1, T2\).*neither depends on the other/);
+  o.tasks[1].files.generated = [];
+  o.tasks[1].files.create = ["assets/manifest.json"];
+  hasError(o, /tasks \(T1, T2\).*Both write "assets\/manifest\.json"/);
+  o.tasks[1].dependsOn = ["T1"];
+  assert.deepEqual(errorsOf(o), []);
+});
+
+test("a plan with open questions for the user is flagged", () => {
+  const p = samplePlan();
+  p.questions = [{ question: "Bounce or knock the helmet off?" }];
+  assert.ok(validatePlan(p, C).warnings.some((w) => w.path === "questions"));
 });
 
 test("objectives must be a single sentence", () => {

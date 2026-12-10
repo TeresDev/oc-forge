@@ -93,6 +93,14 @@ if (IN_PLACE) {
 }
 const inst = spawnSync(process.execPath, [path.join(FORGE_SRC, "bin/oc-forge.mjs"), "install", "--model", MODEL, "--planner", PLANNER], { cwd: work, env, encoding: "utf8" });
 if (inst.status !== 0) throw new Error(`install failed: ${inst.stderr || inst.stdout}`);
+// `opencode run` is one non-interactive turn: nobody can answer Forge's questions, so the planner decides instead
+// (pass --ask to see where a run would have stopped to ask).
+if (!args.ask) {
+  const f = path.join(work, ".opencode", "forge", "forge.json");
+  const c = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};
+  c.plan = { ...(c.plan ?? {}), askUser: false };
+  fs.writeFileSync(f, JSON.stringify(c, null, 2));
+}
 
 // ---- run /forge
 console.log(`[${LABEL}] running /forge with ${MODEL} (planner ${PLANNER}) in ${work}`);

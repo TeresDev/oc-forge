@@ -18,7 +18,14 @@ export const DEFAULTS = Object.freeze({
   },
   plan: {
     maxTasks: 40,
-    maxFilesPerTask: 3,
+    // Files a task writes (create + modify). Above the soft limit the validator warns (the plan critic then checks the
+    // task really is one job); above the hard limit it rejects. Files matched by `files.generated` globs do not count.
+    maxFilesPerTask: 6,
+    hardMaxFilesPerTask: 12,
+    // Ask the user (via the orchestrator) when the plan depends on a decision only they can make: questions the
+    // planner raises, plan-critic issues that stay open, and tasks that end blocked. false = never stop for
+    // answers (unattended runs): the planner decides, open critic issues are accepted and blocked tasks stay blocked.
+    askUser: true,
     maxInstructionsPerTask: 8,
     maxObjectiveLength: 200,
     maxCriteriaPerTask: 6,

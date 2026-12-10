@@ -20,7 +20,9 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 | Key | Default | Meaning |
 |---|---|---|
 | `maxTasks` | 40 | Tasks per run |
-| `maxFilesPerTask` | 3 | Files created + modified per task |
+| `maxFilesPerTask` | 6 | Soft limit on files created + modified per task: above it the validator warns and the critic checks the task is one job |
+| `hardMaxFilesPerTask` | 12 | Hard limit: above it the plan is rejected. Files matched by a task's `files.generated` globs count toward neither |
+| `askUser` | true | Pause the run and ask you (numbered questions with suggested defaults) when the plan needs a decision only you can make: planner questions, critic issues marked `needsUser` or still open after the revision rounds, tasks that failed every attempt. `false` = never pause: the planner decides, open critic issues are accepted, blocked tasks stay blocked (use for unattended/headless runs) |
 | `maxInstructionsPerTask` | 8 | Steps per task |
 | `maxCriteriaPerTask` | 6 | Acceptance criteria per task |
 | `maxObjectiveLength` | 200 | Characters in a task objective (which must also be one sentence) |

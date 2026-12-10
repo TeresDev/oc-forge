@@ -3,8 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { ForgeError, run, toPosix } from "./util.mjs";
 
-export function git(root, args, { allowFail = false } = {}) {
-  const r = run("git", args, { cwd: root });
+export function git(root, args, { allowFail = false, input } = {}) {
+  const r = run("git", args, { cwd: root, ...(input !== undefined ? { input } : {}) });
   if (r.code !== 0 && !allowFail) {
     throw new ForgeError(`git ${args.join(" ")} failed (exit ${r.code}): ${r.stderr.trim() || r.stdout.trim()}`);
   }

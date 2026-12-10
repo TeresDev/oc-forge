@@ -13,7 +13,7 @@ import path from "node:path";
 import { parseAdoRemote } from "./ado.mjs";
 import { runChecks } from "./checks.mjs";
 import * as G from "./git.mjs";
-import { formatValidation, normalizePlan, normPath, validatePlan, writesOf } from "./plan.mjs";
+import { formatValidation, generatedOf, normalizePlan, normPath, validatePlan, writesOf } from "./plan.mjs";
 import { assertSafeId, forgeInvocation, listDirs, runDir, runsDir } from "./paths.mjs";
 import {
   appendJsonl,
@@ -229,6 +229,45 @@ export function amendPlan(root, runId, rawTasks, cfg, { dryRun = false } = {}) {
   return { valid: true, added: added.map((t) => t.id), warnings: result.warnings };
 }
 
+/**
+ * Replace the definitions of unfinished tasks (pending, failed or blocked) of an accepted plan — used after the user
+ * answered a question about a blocked task. Revised tasks go back to the queue with a fresh attempt count; new task
+ * objects (new ids) may be included too. Tasks that are done or in progress cannot be changed.
+ */
+export function revisePlanTasks(root, runId, rawTasks, cfg, { dryRun = false } = {}) {
+  const state = loadState(root, runId);
+  if (state.status === "planning") throw new ForgeError("The plan is not accepted yet — edit plan.json directly instead.");
+  const plan = loadPlan(root, runId);
+  const changed = Array.isArray(rawTasks) ? rawTasks : rawTasks?.tasks;
+  if (!Array.isArray(changed) || changed.length === 0 || changed.some((t) => !t || typeof t !== "object" || !t.id)) {
+    throw new ForgeError("A revision must be a non-empty JSON array of complete task objects, each with an `id`.");
+  }
+  const locked = changed.filter((t) => ["done", "building", "verifying", "verified"].includes(state.tasks[t.id]?.status)).map((t) => t.id);
+  if (locked.length) throw new ForgeError(`Task(s) ${locked.join(", ")} are done or in progress and cannot be revised. Add new tasks instead.`);
+  const byId = new Map(changed.map((t) => [t.id, t]));
+  const added = changed.filter((t) => !plan.tasks.some((x) => x.id === t.id));
+  const merged = { ...plan, tasks: [...plan.tasks.map((t) => byId.get(t.id) ?? t), ...added] };
+  const settled = new Set(Object.entries(state.tasks).filter(([, t]) => t.status === "done").map(([id]) => id));
+  const limits = { ...cfg, plan: { ...cfg.plan, maxTasks: cfg.plan.maxTasks + 10 } };
+  const result = validatePlan(merged, limits, { settled, ...runValidationContext(root, runId) });
+  if (result.errors.length) throw new ForgeError(formatValidation(result));
+  const ids = changed.map((t) => t.id);
+  if (dryRun) return { valid: true, revised: ids, warnings: result.warnings };
+  savePlan(root, runId, result.plan);
+  mutateState(
+    root,
+    runId,
+    (s) => {
+      // The old failures described the old brief; keep them aside so they are not repeated in the new one.
+      for (const id of ids) s.tasks[id] = { ...newTaskState(), ...(s.tasks[id]?.history?.length ? { revisedFrom: s.tasks[id].history } : {}) };
+      s.status = "building";
+    },
+    "plan.revised",
+    { tasks: ids },
+  );
+  return { valid: true, revised: ids, warnings: result.warnings };
+}
+
 function newTaskState() {
   return { status: "pending", attempts: 0, history: [] };
 }
@@ -368,19 +407,19 @@ export function scopeReport(root, plan, state, task, cfg) {
   const pre = new Set(ts.preDirty ?? []);
   const writes = new Set(writesOf(task).map(normPath));
   // Files owned by other tasks that are in flight at the same time are not violations.
-  const parallel = new Set(
-    plan.tasks
-      .filter((t) => t.id !== task.id && ["building", "verifying"].includes(state.tasks[t.id]?.status))
-      .flatMap((t) => writesOf(t).map(normPath)),
-  );
+  const others = plan.tasks.filter((t) => t.id !== task.id && ["building", "verifying"].includes(state.tasks[t.id]?.status));
+  const parallel = new Set(others.flatMap((t) => writesOf(t).map(normPath)));
+  const parallelGen = others.flatMap(generatedOf);
+  // Files the task's scripts generate (rendered images, …) are in scope when they match its `files.generated` globs.
+  const generated = generatedOf(task);
   // Builders cannot commit (their permissions deny it), so the task's work is exactly the
   // uncommitted changes. Commits made by someone else mid-task are not attributed to the task;
   // a builder that commits anyway leaves nothing uncommitted and fails "no change made".
   const changed = G.dirtyFiles(root).filter((f) => !matchesAny(f, TOOLING_PATHS));
-  const own = changed.filter((f) => !pre.has(f) || writes.has(f));
-  const allowedExtra = cfg.plan.alwaysAllowedFiles;
+  const own = changed.filter((f) => !pre.has(f) || writes.has(f) || matchesAny(f, generated));
+  const allowedExtra = [...cfg.plan.alwaysAllowedFiles, ...generated];
   const inScope = own.filter((f) => writes.has(f) || matchesAny(f, allowedExtra));
-  const outOfScope = own.filter((f) => !writes.has(f) && !matchesAny(f, allowedExtra) && !parallel.has(f));
+  const outOfScope = own.filter((f) => !writes.has(f) && !matchesAny(f, allowedExtra) && !parallel.has(f) && !matchesAny(f, parallelGen));
   const denied = own.filter((f) => matchesAny(f, cfg.plan.deniedPaths.filter((g) => !TOOLING_PATHS.includes(g))));
   const missing = (task.files.create ?? []).filter((f) => !fs.existsSync(path.join(root, f)));
   const headMoved = Boolean(ts.startSha) && G.headSha(root) !== ts.startSha;
@@ -572,7 +611,8 @@ export function commitTask(root, runId, taskId, cfg) {
   const scope = scopeReport(root, plan, state, task, cfg);
   let sha = null;
   if (cfg.run.commitPerTask && scope.inScope.length) {
-    G.git(root, ["add", "-A", "--", ...scope.inScope]);
+    // Via stdin: a task that generates files (rendered images, …) can have thousands of them.
+    G.git(root, ["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: scope.inScope.join("\0") });
     const staged = G.git(root, ["diff", "--cached", "--name-only"]).stdout.trim();
     if (staged) {
       const wi = state.ticketId ? `\nWork-Item: #${state.ticketId}` : "";
@@ -706,7 +746,7 @@ Create:
 ${list(task.files.create)}
 Modify:
 ${list(task.files.modify)}
-
+${generatedOf(task).length ? `Generated (any file your commands produce under these globs; committed with the task):\n${list(generatedOf(task))}\n` : ""}
 ## Read these first
 ${list(task.files.read)}
 

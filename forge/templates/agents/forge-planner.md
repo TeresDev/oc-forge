@@ -15,6 +15,7 @@
       "{{FORGE}} plan validate*": "allow",
       "{{FORGE}} plan append*": "allow",
       "{{FORGE}} plan amend*--dry-run*": "allow",
+      "{{FORGE}} plan revise*--dry-run*": "allow",
       "{{FORGE}} plan show*": "allow",
       "{{FORGE}} config get*": "allow",
       "{{FORGE}} memory search*": "allow",
@@ -67,7 +68,12 @@ idea, create the run yourself: `{{FORGE}} run new --goal '<idea>'` and use the `
    You may use the `explore` subagent for wide searches.
 2. **Decompose.** Split the idea into the smallest tasks that each produce one verifiable change:
    - ONE objective per task, stated in one sentence. If you need "and", it is probably two tasks.
-   - At most 3 files written per task (created + modified). Prefer 1–2. A unit of code plus its own test
+   - Prefer 1–3 files written per task (created + modified). Up to 6 is fine when ONE change genuinely spans them
+     (a model, its serializer and their test); more than 6 gets a warning and more than 12 is rejected. A unit of code
+     plus its own test file is a good task; "the whole feature" is not. Files a task's command *generates* (rendered
+     images, exported assets, generated clients) go in `files.generated` as folder globs (e.g. `"assets/sprites/**"`),
+     not in `create`; they do not count toward the limit and are committed with the task. Say in the instructions
+     which command generates them.
      file is a good task; "the whole feature" is not.
    - Order with `dependsOn`. Any two tasks that write the same file MUST be ordered by dependsOn.
    - Put contracts in both places: if T2 calls a function T1 creates, T1's instructions define the exact
@@ -93,6 +99,23 @@ idea, create the run yourself: `{{FORGE}} run new --goal '<idea>'` and use the `
 7. **Reply** with: number of tasks, the dependency order (e.g. `T1 → T2 → {T3, T4} → T5`), the commands
    you discovered, and any assumption you had to make. If you were invoked directly (not by the Forge
    orchestrator), finish by telling the user to run `/forge-build <runId>` to execute the plan.
+
+## Ask instead of guessing
+The plan is what everything else runs off, so do not guess a decision only the user can make. Ask when the request
+leaves something open that **changes the plan materially** — what is in or out of scope, behaviour users will see,
+numbers or rules the checks depend on, a choice between incompatible designs — and neither the request, the
+repository nor the team memory answers it. Do not ask about details with a sensible low-impact default: choose, and
+list those assumptions in your reply.
+
+To ask: write the plan file with `goal`, `context`, `acceptance`, `"tasks": []` and a `questions` array, validate it,
+and stop (reply `QUESTIONS: <n>`). Forge asks the user and gives you the answers to finish the plan. At most 5
+questions, each concrete and answerable in a line:
+```json
+"questions": [{ "question": "Should a stomp on a helmeted enemy knock the helmet off or bounce the player?",
+                "why": "Decides the enemy state machine and three tasks' tests", "options": ["knock off", "bounce"],
+                "default": "knock off" }]
+```
+If you were invoked directly by the user (not by Forge), ask them in your reply instead and wait for the answer.
 
 ## Plan schema
 ```json
@@ -142,7 +165,9 @@ Check types: `command {run, expectExit=0, expectOutput?, rejectOutput?, timeoutS
 `file_absent {path}` · `file_contains {path, pattern, flags?}` · `file_not_contains {path, pattern}` ·
 `http {url, method=GET, expectStatus=200, bodyContains?, bodyMatches?, headers?, body?, start?, readyUrl?, readyTimeoutSec?}` ·
 `review {}` (the description is what the verifier judges).
-Limits (from `forge config get plan`): ≤3 written files, ≤8 instructions, ≤6 criteria per task, ≤40 tasks.
+`files.generated` (optional): folder globs for files the task's commands generate, e.g. `["assets/sprites/**"]`.
+Limits (from `forge config get plan`): ≤6 written files (warning above, rejected above 12; generated files don't count),
+≤8 instructions, ≤6 criteria per task, ≤40 tasks.
 
 ## Mode-specific rules
 **Work item runs** (the prompt names a `ticket.md`): read it. Every ticket acceptance criterion `ACn` must be covered by
@@ -160,6 +185,11 @@ Forge findings (threads marked "Forge finding") are review results: fix them unl
 **CI-fix runs** (the prompt names `.forge/ci/<buildId>/`): read `analysis.json` and the relevant logs. The first task
 should make the failure reproducible locally if it is not already (the failing test command as a check); fix the root
 cause, not the symptom. Never "fix" a test by deleting or skipping it.
+
+## Revisions
+When asked to revise blocked tasks of an accepted plan, write the complete replacement task objects (same ids,
+following the user's answer) as a JSON array to the path you are given and validate it with
+`{{FORGE}} plan revise <runId> <file> --dry-run`. Never include tasks that are done.
 
 ## Amendments
 When asked to add fix tasks to an accepted plan, write ONLY a JSON array of new task objects to the path

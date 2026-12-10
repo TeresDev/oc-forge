@@ -118,7 +118,7 @@ test("OpenCode spawns Forge subagents on the Luna model; planner uses its own mo
     const plannerReqs = gw.log.filter((l) => l.agent === "Forge planner");
     assert.ok(plannerReqs.length >= 2, `planner ran (stderr: ${plan.err.slice(-2000)})`);
     assert.ok(plannerReqs.every((l) => l.model === "planner-x"), "planner uses its configured model");
-    assert.match(plannerReqs[1].toolResults[0], /^3\s*$/m, "planner may read Forge config");
+    assert.match(plannerReqs[1].toolResults[0], /^6\s*$/m, "planner may read Forge config");
 
     // 4. Switch the planner to inherit → it follows the session model chosen at run time.
     const models = spawnSync(process.execPath, [path.join(dir, ".opencode/forge/bin/forge.mjs"), "models", "--planner", "inherit"], { cwd: dir, env: { ...env, PWD: dir }, encoding: "utf8" });

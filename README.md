@@ -27,14 +27,22 @@ permissions and model gateway.
 
 ## Why it is hard for an agent to get wrong
 
-* **Tiny tasks.** The plan validator rejects any task that writes more than 3 files, has more than 8 steps or 6 criteria,
-  states its objective in more than one sentence, or lacks a machine-checkable acceptance criterion. Vague wording
-  ("properly", "correctly", "robust", …) is also rejected. Each builder sees only its own brief.
+* **Small tasks.** Each task has one objective in one sentence, at most 8 steps and 6 criteria, and at least one
+  machine-checkable acceptance criterion; vague wording ("properly", "correctly", "robust", …) is rejected. A task
+  names every file it writes. Over 6 files gets a warning (the critic checks it is really one job), over 12 is rejected.
+  Files a task's commands generate, such as rendered images, are declared as folder globs (`files.generated`). They
+  don't count toward the limit and are committed with the task. Each builder sees only its own brief.
+* **It asks you instead of guessing.** The plan is what everything else runs off, so decisions only you can make are
+  put to you: questions the planner raises before designing tasks, plan problems the critic says need you or that
+  the planner could not fix in its revision rounds, and tasks that failed every attempt. The run pauses with numbered
+  questions and suggested defaults; answer in the chat (or "use the defaults") and it carries on with your answers
+  baked into the plan. Set `plan.askUser: false` for unattended runs.
 * **The CLI decides, not the agents.** `forge task verify` runs the acceptance checks (commands, file checks, HTTP
   endpoint checks that start and stop the server) and a **scope check**: changing a file outside the task's list fails
   the task. Only `review`-type criteria are judged by the verifier agent, and each judgement must cite evidence.
 * **Bounded retries with memory.** A failed attempt goes back to the queue. The next brief contains the exact failure
-  output. After `maxAttempts` the task is blocked, along with everything that depends on it.
+  output. After `maxAttempts` the task is blocked, along with everything that depends on it, until you say how to
+  proceed; the planner then rewrites it (`forge plan revise`).
 * **Least privilege.** Builders cannot commit, push, switch branches, touch `.env`, `.git`, `.opencode` or `.forge`, or
   launch subagents. Reviewers and the verifier cannot edit code. Only `forge-*` subagents can be launched.
 
@@ -135,7 +143,8 @@ it per project first: a project install only affects that one repository.
 | `/forge-status [runId]` | Show run status |
 | `/forge-sync [--base <branch>]` | Bring your feature branch up to date with main/master before you commit, push or open a PR (see below) |
 
-Headless: `opencode run --command forge-review 1234`, or `opencode run --agent forge "Add CSV export to the orders page"`.
+Headless: `opencode run --command forge-review 1234`, or `opencode run --agent forge "Add CSV export to the orders page"`. A headless
+`/forge` run that needs your decision ends with its questions; set `plan.askUser: false` to have it decide on its own.
 
 Run `/forge-review` from a clone of the PR's repository. Forge fetches the PR branches into
 `refs/forge-review/<id>/*` and reads files at the PR commit, so your checkout and branches are never touched.

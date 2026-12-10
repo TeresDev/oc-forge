@@ -137,3 +137,143 @@ test("a planner attempt that saved nothing gets a write-early, batch-by-batch re
   assert.deepEqual(agents(retry), ["forge-planner"]);
   assert.match(retry.launch[0].prompt, /previous planning attempt ran out of output[\s\S]*"tasks": \[\][\s\S]*plan append/);
 });
+
+// ------------------------------------------------------------------ asking the user
+
+/** A repo with forge.json committed (so the tree is clean) and a run whose planner prompt has been handed out. */
+function startRun(config = {}) {
+  const dir = makeRepo();
+  fs.writeFileSync(path.join(dir, "forge.json"), JSON.stringify(config));
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "config");
+  const runId = forge(dir, ["advance", "--goal", "Provide a sum helper with tests"]).json.runId;
+  return { dir, runId, planFile: path.join(dir, ".forge/runs", runId, "plan.json") };
+}
+
+test("planner questions go to the user; the answer goes back to the planner", () => {
+  const { dir, runId, planFile } = startRun();
+  const skeleton = { ...samplePlan(), tasks: [], questions: [{ question: "Should sum accept strings?", why: "Changes T1's checks", default: "no" }] };
+  fs.writeFileSync(planFile, JSON.stringify(skeleton));
+  let r = advance(dir, runId);
+  assert.equal(r.phase, "question");
+  assert.deepEqual(r.questions, [{ id: "Q1", question: "Should sum accept strings?", context: "Changes T1's checks", default: "no" }]);
+  assert.match(r.then, /END YOUR TURN[\s\S]*answer .*FORGE_TEXT/);
+  // Advancing again without an answer repeats the question instead of guessing.
+  assert.equal(advance(dir, runId).phase, "question");
+  assert.equal(forge(dir, ["answer", runId], "").code, 1, "empty answers are refused");
+  const a = forge(dir, ["answer", runId], "Numbers only; throw a TypeError for strings.\n");
+  assert.equal(a.code, 0, a.stderr);
+  r = advance(dir, runId);
+  assert.deepEqual(agents(r), ["forge-planner"]);
+  assert.match(r.launch[0].prompt, /Should sum accept strings\?[\s\S]*Numbers only; throw a TypeError for strings\.[\s\S]*remove the `questions` field/);
+  assert.match(r.launch[0].prompt, /answers\.md/);
+  assert.match(fs.readFileSync(path.join(dir, ".forge/runs", runId, "answers.md"), "utf8"), /Should sum accept strings\?[\s\S]*Numbers only/);
+  // Planner finishes the plan → critic.
+  fs.writeFileSync(planFile, JSON.stringify(samplePlan()));
+  assert.deepEqual(agents(advance(dir, runId)), ["forge-plan-critic"]);
+  assert.equal(forge(dir, ["answer", runId], "late").code, 1, "no open question any more");
+});
+
+test("critic issues that need the user are asked at once; issues the planner can't resolve are asked after the rounds", () => {
+  const { dir, runId, planFile } = startRun();
+  fs.writeFileSync(planFile, JSON.stringify(samplePlan()));
+  assert.deepEqual(agents(advance(dir, runId)), ["forge-plan-critic"]);
+  forge(dir, ["plan", "critique", runId], JSON.stringify({ verdict: "revise", issues: [{ severity: "blocking", problem: "The goal does not say whether sum handles floats", needsUser: true, question: "Must sum round floats?", suggestion: "no rounding" }] }));
+  let r = advance(dir, runId);
+  assert.equal(r.phase, "question");
+  assert.deepEqual(r.questions, [{ id: "Q1", question: "Must sum round floats?", context: "The goal does not say whether sum handles floats", default: "no rounding" }]);
+  forge(dir, ["answer", runId], "No rounding.");
+  r = advance(dir, runId);
+  assert.match(r.launch[0].prompt, /answered the open plan issues[\s\S]*No rounding\./);
+  // The planner revises; the critic still objects (not a user question) → one planner round is left after an answer,
+  // then the user decides instead of the run going ahead with the open issue.
+  fs.writeFileSync(planFile, JSON.stringify(samplePlan()));
+  assert.deepEqual(agents(advance(dir, runId)), ["forge-plan-critic"]);
+  forge(dir, ["plan", "critique", runId], JSON.stringify({ verdict: "revise", issues: [{ taskId: "T2", severity: "blocking", problem: "T2's check passes on an empty test file" }] }));
+  r = advance(dir, runId);
+  assert.equal(r.phase, "question");
+  assert.equal(r.questions[0].taskId, "T2");
+});
+
+test("with plan.askUser false nothing is asked: the planner decides and open issues are accepted", () => {
+  const { dir, runId, planFile } = startRun({ plan: { askUser: false } });
+  fs.writeFileSync(planFile, JSON.stringify({ ...samplePlan(), tasks: [], questions: ["Should sum accept strings?"] }));
+  let r = advance(dir, runId);
+  assert.deepEqual(agents(r), ["forge-planner"]);
+  assert.match(r.launch[0].prompt, /user is not available[\s\S]*suggested default/);
+  fs.writeFileSync(planFile, JSON.stringify(samplePlan()));
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(agents(advance(dir, runId)), ["forge-plan-critic"]);
+    forge(dir, ["plan", "critique", runId], JSON.stringify({ verdict: "revise", issues: [{ severity: "blocking", problem: "Needs a decision on floats", needsUser: true }] }));
+    r = advance(dir, runId);
+    if (i === 0) {
+      assert.match(r.launch[0].prompt, /cannot be asked: decide/);
+      fs.writeFileSync(planFile, JSON.stringify(samplePlan()));
+    }
+  }
+  assert.equal(r.phase, "build");
+  assert.ok(r.notes.some((n) => /Accepted with 1 open plan-critic issue/.test(n)));
+});
+
+test("a task that fails every attempt is put to the user, and the planner revises it with the answer", () => {
+  const { dir, runId, planFile } = startRun({ plan: { critique: "never" } });
+  fs.writeFileSync(planFile, JSON.stringify(samplePlan()));
+  let r = advance(dir, runId);
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(r.launch.map((l) => l.taskId), ["T1"]);
+    forge(dir, ["task", "fail", runId, "T1", "--reason", "the brief names a file that does not exist"]);
+    r = advance(dir, runId);
+  }
+  assert.equal(r.phase, "question");
+  assert.equal(r.questions[0].taskId, "T1");
+  assert.match(r.questions[0].question, /failed all 3 attempts \(T2 wait on it\)/);
+  assert.match(r.questions[0].context, /names a file that does not exist/);
+  forge(dir, ["answer", runId], "Put it in src/sum.js and export it as a named export.");
+  r = advance(dir, runId);
+  assert.equal(r.phase, "revise");
+  assert.match(r.launch[0].prompt, /named export[\s\S]*revise\.json[\s\S]*plan revise .* --dry-run/);
+  // The planner writes the revised task; advance applies it and hands T1 out again with a clean slate.
+  const t1 = samplePlan().tasks[0];
+  t1.instructions = ["Create src/sum.js with `export function sum(a, b) { return a + b; }` (a named export)."];
+  fs.writeFileSync(path.join(dir, ".forge/runs", runId, "revise.json"), JSON.stringify([t1]));
+  assert.equal(forge(dir, ["plan", "revise", runId, `.forge/runs/${runId}/revise.json`, "--dry-run"]).code, 0);
+  r = advance(dir, runId);
+  assert.deepEqual(r.launch.map((l) => l.taskId), ["T1"]);
+  assert.ok(r.notes.some((n) => /Revised task\(s\) T1/.test(n)));
+  const brief = fs.readFileSync(path.join(dir, r.launch[0].prompt.split("brief at ")[1]), "utf8");
+  assert.match(brief, /attempt 1 of 3/);
+  assert.match(brief, /named export/);
+  assert.doesNotMatch(brief, /Previous attempts FAILED/);
+  // Done tasks can't be revised.
+  writeFiles(dir, { "src/sum.js": SUM });
+  advance(dir, runId);
+  const again = forge(dir, ["plan", "revise", runId, `.forge/runs/${runId}/revise.json.none`]);
+  assert.equal(again.code, 1);
+  fs.writeFileSync(path.join(dir, "rev.json"), JSON.stringify([t1]));
+  assert.match(forge(dir, ["plan", "revise", runId, "rev.json"]).stderr, /done or in progress/);
+});
+
+test("generated files are in scope and committed with the task, however many there are", () => {
+  const { dir, runId, planFile } = startRun({ plan: { critique: "never" } });
+  const plan = samplePlan();
+  plan.tasks = [plan.tasks[0]];
+  plan.tasks[0].files.create.push("tools/render.sh");
+  plan.tasks[0].files.generated = ["assets/sprites/**"];
+  plan.tasks[0].instructions.push("Run `sh tools/render.sh` to generate assets/sprites/*.txt.");
+  fs.writeFileSync(planFile, JSON.stringify(plan));
+  let r = advance(dir, runId);
+  const brief = fs.readFileSync(path.join(dir, r.launch[0].prompt.split("brief at ")[1]), "utf8");
+  assert.match(brief, /Generated \(any file[\s\S]*assets\/sprites\/\*\*/);
+  const sprites = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`assets/sprites/frame_${String(i).padStart(4, "0")}.txt`, `${i}\n`]));
+  writeFiles(dir, { "src/sum.js": SUM, "tools/render.sh": "echo render\n", ...sprites, "assets/other/stray.txt": "x\n" });
+  r = advance(dir, runId);
+  // The stray file outside the glob fails the scope check; the retry without it passes.
+  assert.deepEqual(r.launch.map((l) => l.taskId), ["T1"]);
+  assert.match(fs.readFileSync(path.join(dir, r.launch[0].prompt.split("brief at ")[1]), "utf8"), /outside the task's file list: assets\/other\/stray\.txt/);
+  fs.rmSync(path.join(dir, "assets/other"), { recursive: true });
+  r = advance(dir, runId);
+  assert.notEqual(r.phase, "build", JSON.stringify(r).slice(0, 400));
+  const committed = git(dir, "ls-files", "assets/sprites").trim().split("\n");
+  assert.equal(committed.length, 400);
+  assert.match(git(dir, "log", "-1", "--format=%s", "--", "assets/sprites"), /^forge\(T1\)/);
+});
