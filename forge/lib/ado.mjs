@@ -47,8 +47,19 @@ export function lenientJson(text) {
   } catch {
     /* fall through */
   }
-  const start = text.search(/[{[]/);
-  if (start === -1) return null;
+  // Try each `{` / `[` in turn: log lines before the JSON may contain brackets of their own.
+  for (let from = 0, tries = 0; tries < 50; tries++) {
+    const at = text.slice(from).search(/[{[]/);
+    if (at === -1) return null;
+    const v = balancedJson(text, from + at);
+    if (v !== null) return v;
+    from += at + 1;
+  }
+  return null;
+}
+
+/** Parse the bracketed JSON value starting at `start`, or null. */
+function balancedJson(text, start) {
   // Scan for the matching close bracket, respecting strings.
   const open = text[start];
   const close = open === "{" ? "}" : "]";

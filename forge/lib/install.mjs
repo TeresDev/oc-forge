@@ -344,7 +344,11 @@ export function opencodeView({ bin = defaultBin(), cwd = process.cwd() } = {}) {
   const firstLines = (r) => stripAnsi(r.stderr || r.stdout).trim().split("\n").slice(0, 10).join("\n") || `exit ${r.code}`;
   if (c.code !== 0) return { ok: false, error: firstLines(c) };
   const config = lenientJson(c.stdout);
-  if (!isPlainObject(config)) return { ok: false, error: "could not read the output of `opencode debug config`" };
+  if (!isPlainObject(config)) {
+    const out = stripAnsi(`${c.stdout}\n${c.stderr}`).trim();
+    const shown = out ? `it printed:\n${out.split(/\r?\n/).slice(0, 8).join("\n").slice(0, 800)}` : "it printed nothing";
+    return { ok: false, error: `could not read the output of \`opencode debug config\` (exit ${c.code}; ${shown})` };
+  }
   const s = run(bin, ["debug", "skill"], opts);
   const list = s.code === 0 ? lenientJson(s.stdout) : null;
   const skills = {};
