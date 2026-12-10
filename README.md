@@ -59,10 +59,9 @@ Forge itself has **no npm dependencies**: it is plain Node.js and runs from its 
 | Needed | Version | Why | Check |
 |---|---|---|---|
 | **Node.js** | 20 or newer | Runs the installer and Forge's CLI | `node --version` |
-| **git** | 2.26 or newer | Forge creates a branch per run and commits each verified task | `git --version` |
+| **git** | 2.26 or newer | Forge creates a local branch per run and commits each verified task (nothing is pushed unless you ask) | `git --version` |
 | **OpenCode** (`opencode-ai`) | 1.x (tested on 1.19.6 and the 2026-11 dev build) | Forge is a set of OpenCode agents | `opencode --version` |
 | **A model provider in OpenCode** | — | The agents need a model. By default Forge looks for a model with `luna` in its id (GPT-6 Luna on the company gateway) | `opencode models` lists it |
-| **Access to this GitHub repository** | — | The repository is private, so your machine must be signed in to GitHub (step 2) | `git ls-remote https://github.com/TeresDev/oc-forge.git` |
 
 Optional, only for the features that use them:
 
@@ -70,7 +69,6 @@ Optional, only for the features that use them:
 |---|---|---|
 | **Azure DevOps MCP server** in OpenCode (Microsoft's `@azure-devops/mcp`) | PR comments (`/forge-review`), finding/creating PRs, `/forge-ticket`, `/forge-ci`, `/forge-wiki`, `/forge-address-review` | Everything else works; reviews are written to `.forge/reviews/` for you to post |
 | **Obsidian vault** (company Confluence notes, past OpenCode sessions) | Team memory: planner briefings, reviewer context, `/forge-memory` | Forge plans from the repository alone |
-| **GitHub CLI** (`gh`) | Only to sign in to GitHub for step 2 | Use an SSH key instead |
 
 Don't have them yet?
 - **Node.js:** install the LTS from [nodejs.org](https://nodejs.org) (or `nvm install --lts`).
@@ -78,25 +76,11 @@ Don't have them yet?
   once and connect your model provider: `opencode providers login`, or the provider block your team uses in
   `opencode.json`. `opencode models` should then list the model you want Forge to use.
 
-Tested on Linux. The code handles macOS and Windows paths (the Obsidian registry, shells for checks), but CI only runs
-on Linux, so treat macOS and Windows as untested.
+Tested on Linux. The code handles macOS and Windows paths (the Obsidian registry, shells for checks, npm's `.cmd`
+launchers on Windows). CI runs the full suite on Linux and checks on Windows that Forge can start OpenCode; treat the
+rest of Windows and macOS as lightly tested.
 
-### 2. Get access to the repository (private)
-
-Use whichever your machine already has:
-
-```bash
-# Option 1: GitHub CLI — signs git in over HTTPS
-gh auth login            # choose GitHub.com, HTTPS, sign in with the browser
-gh auth setup-git        # lets git (and npx) use that login
-
-# Option 2: an SSH key already added to your GitHub account
-ssh -T git@github.com    # should greet you by username
-```
-
-Check: `git ls-remote https://github.com/TeresDev/oc-forge.git` prints a list of refs instead of asking for a password.
-
-### 3. Install Forge into a repository
+### 2. Install Forge into a repository
 
 Pick **one** way. Both install the same thing; the clone is easier to update and works behind proxies that block `npx`.
 
@@ -111,12 +95,21 @@ npx --yes github:TeresDev/oc-forge install
 **B. From a clone** (recommended for regular use):
 
 ```bash
-git clone https://github.com/TeresDev/oc-forge.git ~/tools/oc-forge     # once (or the git@github.com:… SSH URL)
+git clone https://github.com/TeresDev/oc-forge.git ~/tools/oc-forge     # once
 cd <your repo>
 node ~/tools/oc-forge/bin/oc-forge.mjs install --dry-run
 node ~/tools/oc-forge/bin/oc-forge.mjs install
 ```
-(`--dir <your repo>` instead of `cd` works too.)
+Run it **from your repository**, not from Forge's folder: Forge installs into the current directory
+(`--dir <your repo>` instead of `cd` works too).
+
+On Windows (Command Prompt or PowerShell), with Forge unzipped or cloned to `C:\Repos\oc-forge-main`:
+
+```bat
+cd C:\Repos\<your repo>
+node C:\Repos\oc-forge-main\bin\oc-forge.mjs install --dry-run
+node C:\Repos\oc-forge-main\bin\oc-forge.mjs install
+```
 
 The installer asks OpenCode which models you have and pins the Luna model for Forge's agents. If that isn't the
 model you want, or you have none with `luna` in its id, name it yourself:
@@ -128,7 +121,7 @@ model you want, or you have none with `luna` in its id, name it yourself:
 
 When it finishes, the installer has already re-checked everything with OpenCode (and rolled back if anything was off).
 
-### 4. Check it and start
+### 3. Check it and start
 
 ```bash
 npx --yes github:TeresDev/oc-forge doctor        # or: node ~/tools/oc-forge/bin/oc-forge.mjs doctor
@@ -197,9 +190,8 @@ Obsidian's own registry. Otherwise set `FORGE_VAULT=/path/to/vault` or `memory.v
 
 | Message | Fix |
 |---|---|
-| `npx` or `git` asks for a GitHub username/password, or "Repository not found" | Step 2: the repository is private. |
 | `No model matching "luna" in opencode models` | Configure your provider in OpenCode first, or pass `--model <provider>/<model>`. |
-| `Could not list models with opencode models` / `opencode: not found` | OpenCode isn't on your PATH. Install it, or point Forge at it: `FORGE_OPENCODE_BIN=/path/to/opencode`. |
+| `Could not list models with opencode models` / `opencode: not found` / `spawnSync opencode ENOENT` | OpenCode isn't on your PATH: `opencode --version` must work in the same terminal (on Windows, `where opencode`). Install it, or point Forge at it: `FORGE_OPENCODE_BIN=/path/to/opencode` (Windows: `set FORGE_OPENCODE_BIN=C:\path\to\opencode.cmd`). On Windows, also update Forge: versions before December 2026 could not start npm's `opencode.cmd`. |
 | `Nothing was installed: these Forge names are already used…` | Something of yours already uses a `forge…` name; the installer lists it and writes nothing. Rename yours, or use `--force` for files at Forge's exact paths (backed up; uninstall restores them). |
 | `OpenCode already fails to load its configuration here` | Your existing OpenCode config is broken before Forge is added. Fix it first; Forge won't add to a setup it can't check. |
 | `The working tree has uncommitted changes` when a run starts | Commit or stash first, so every change Forge makes can be attributed to a task. |

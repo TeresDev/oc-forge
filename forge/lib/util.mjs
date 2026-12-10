@@ -128,11 +128,52 @@ export function toPosix(p) {
   return String(p).split(path.sep).join("/").replace(/^\.\//, "");
 }
 
-/** Run a program synchronously without a shell. Returns {code, stdout, stderr}. */
+/**
+ * Find a program on PATH the way Windows does (trying each PATHEXT extension). Returns the full path, or null.
+ * A command that already has a directory or an extension is returned as is when it exists.
+ */
+export function findOnWindowsPath(cmd, { env = process.env, exists = (p) => fs.existsSync(p) } = {}) {
+  const exts = (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const hasExt = /\.[^\\/.]+$/.test(cmd);
+  const candidates = (base) => (hasExt ? [base] : exts.flatMap((e) => [base + e.toLowerCase(), base + e]));
+  if (/[\\/]/.test(cmd)) return candidates(cmd).find(exists) ?? null;
+  const dirs = (env.PATH || env.Path || "").split(";").filter(Boolean);
+  for (const dir of dirs) {
+    const hit = candidates(path.win32.join(dir.replace(/^"|"$/g, ""), cmd)).find(exists);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** Quote one argument for a cmd.exe command line. */
+function cmdQuote(arg) {
+  const s = String(arg);
+  return /^[\w.:\\/=@+-]+$/.test(s) ? s : `"${s.replace(/"/g, '""')}"`;
+}
+
+/**
+ * How to start `cmd args` on this platform. On Windows, npm installs CLIs (opencode, npx…) as `.cmd` shims, which
+ * Node cannot start without a shell (ENOENT, or EINVAL on current Node), so those go through `cmd.exe /d /s /c`.
+ */
+export function spawnPlan(cmd, args, { platform = process.platform, env = process.env, exists } = {}) {
+  if (platform !== "win32") return { file: cmd, args, extra: {} };
+  const found = findOnWindowsPath(cmd, { env, exists });
+  if (!found) return { file: cmd, args, extra: {} };
+  if (/\.(cmd|bat)$/i.test(found)) {
+    const line = [found, ...args].map(cmdQuote).join(" ");
+    return { file: env.ComSpec || env.COMSPEC || "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], extra: { windowsVerbatimArguments: true } };
+  }
+  return { file: found, args, extra: {} };
+}
+
+/** Run a program synchronously without a shell (Windows `.cmd` shims excepted). Returns {code, stdout, stderr}. */
 export function run(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, {
+  const plan = spawnPlan(cmd, args, { env: opts.env ?? process.env });
+  const r = spawnSync(plan.file, plan.args, {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+    ...plan.extra,
     ...opts,
   });
   if (r.error) {
