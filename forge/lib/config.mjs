@@ -9,8 +9,11 @@ export const FORGE_HOME = path.resolve(path.dirname(fileURLToPath(import.meta.ur
 
 export const DEFAULTS = Object.freeze({
   models: {
-    // Every Forge agent except the planner. "auto:luna" resolves at install time to the first
-    // model `opencode models` lists whose id contains "luna" (GPT-6 Luna on your gateway).
+    // The agents you talk to (forge, and the session agents of /forge-review, /forge-address-review, /forge-pr,
+    // /forge-wiki, /forge-release-notes). "inherit" = whatever you select with /models in OpenCode.
+    main: "inherit",
+    // Every subagent Forge launches (builder, verifier, critic, integrator, review lenses, …) except the planner.
+    // "auto:luna" resolves at install time to the first model `opencode models` lists whose id contains "luna".
     default: "auto:luna",
     // "inherit" = no pinned model: in the TUI the planner uses whatever model you pick with
     // /models; as a subagent it uses its caller's model. Or set "provider/model".

@@ -19,6 +19,7 @@ const HELP = `oc-forge — Forge for OpenCode
       --model     model for every Forge agent except the planner (default: auto:luna → the first
                   model in \`opencode models\` whose id contains "luna", i.e. GPT-6 Luna on your gateway)
       --planner   planner model (default: inherit → pick it in the TUI with /models)
+      --main      model of forge and the agents you talk to (default: inherit → your /models choice)
       --target    OpenCode file format; auto detects from \`opencode --version\` (1.x → v1, 2.x → v2)
       --dry-run   show exactly what would be added/changed and any name clashes; write nothing
       --share     don't add the generated files to .git/info/exclude (use when the team should commit .opencode/)
@@ -60,6 +61,7 @@ function main(argv) {
         target: str(flags.target) ?? "auto",
         model: str(flags.model),
         planner: str(flags.planner),
+        main: str(flags.main),
         force: Boolean(flags.force),
         dryRun: Boolean(flags["dry-run"]),
         share: Boolean(flags.share),
@@ -73,7 +75,7 @@ function main(argv) {
     case "models": {
       const skills = str(flags["ado-skill"])?.split(",").map((x) => x.trim()).filter(Boolean);
       const ado = str(flags.ado) || skills ? { ...(str(flags.ado) ? { via: str(flags.ado) } : {}), ...(skills ? { skills } : {}) } : undefined;
-      const r = reconfigureModels({ home: homeFor(flags), model: str(flags.model), planner: str(flags.planner), ado });
+      const r = reconfigureModels({ home: homeFor(flags), model: str(flags.model), planner: str(flags.planner), main: str(flags.main), ado });
       console.log(JSON.stringify(r, null, 2));
       return 0;
     }
@@ -113,7 +115,8 @@ function printInstall(m) {
   console.log("  not touched: opencode.json, providers, MCP servers, plugins, and every agent/command/skill that isn't Forge's");
   if (m.exclude) console.log(`  kept out of git: ${m.exclude.lines.length === 1 ? m.exclude.lines[0] : `${m.exclude.lines.length} Forge paths`} added to ${m.exclude.file} (not .gitignore) — use --share to commit them instead`);
   if (m.settingsRestoredFrom) console.log(`  your earlier Forge settings were restored from ${m.settingsRestoredFrom}`);
-  console.log(`  worker model (all agents except planner): ${m.models.default}`);
+  console.log(`  main model (forge and the agents you talk to): ${(m.models.main ?? "inherit") === "inherit" ? "inherit — your /models choice" : m.models.main}`);
+  console.log(`  worker model (Forge's subagents except the planner): ${m.models.default}`);
   console.log(`  planner model: ${m.models.planner === "inherit" ? "inherit — choose it in the TUI with /models" : m.models.planner}`);
   if (p.clashes.length) {
     console.log("\nName clashes — a real install would stop here and change nothing:");

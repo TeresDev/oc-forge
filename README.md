@@ -255,51 +255,203 @@ Obsidian's own registry. Otherwise set `FORGE_VAULT=/path/to/vault` or `memory.v
 
 ### Models
 
-| Agent | Model |
-|---|---|
-| every Forge agent except the planner (orchestrator, builder, verifier, integrator, reviewer and `forge-review-*` lenses, address, shipper, docs, critic, CI triage, conflict resolver) | **worker model** — default `auto:luna` |
-| `forge-planner` | **planner model** — default `inherit` |
+Forge has three model settings:
 
-* `auto:luna` runs `opencode models` at install time and pins the first model whose id contains `luna`, preferring
-  GPT-6 ids (e.g. `gateway/gpt-6-luna`). Override with `--model <provider/model>`.
-* `inherit` means the planner has no pinned model. `/forge-plan` then uses whatever model you have selected
-  (`/models` in the TUI, `--model` with `opencode run`). Inside `/forge` the planner runs as a subagent of the
-  orchestrator, so it uses the orchestrator's model, Luna. To always plan with a specific (stronger) model, pin
-  it with `--planner <provider/model>`.
-* Change either later without reinstalling: type `/forge-models` in OpenCode (it shows what you have and asks), or
+| Setting | Agents | Default |
+|---|---|---|
+| **main** | the agents you talk to: `forge` (Tab / `/forge`), and the session agents of `/forge-review`, `/forge-address-review`, `/forge-pr`, `/forge-wiki`, `/forge-release-notes` | `inherit` — **whatever you pick with `/models`** |
+| **worker** | every subagent Forge launches: builder, verifier, plan critic, integrator, the `forge-review-*` lenses, CI triage, conflict resolver | `auto:luna` |
+| **planner** | `forge-planner` | `inherit` |
+
+* `inherit` means no pinned model. In the TUI the agent uses the model you select with `/models` (`--model` with
+  `opencode run`); as a subagent it uses its caller's model. So the planner inside `/forge` runs on the main model.
+* `auto:luna` runs `opencode models` at install time and pins the first model whose id contains `luna`. If you have
+  several (for example the same model through two providers), pick the right one with `/forge-models`.
+* Change them without reinstalling: **`/forge-models`** in OpenCode (shows your models by provider and asks), or
   ```bash
-  node .opencode/forge/bin/forge.mjs models --planner anthropic/claude-opus-5-5
-  node .opencode/forge/bin/forge.mjs models --model gateway/gpt-6-luna
+  node .opencode/forge/bin/forge.mjs models --model <provider/model>      # worker (subagents)
+  node .opencode/forge/bin/forge.mjs models --planner <provider/model>    # planner (or: inherit)
+  node .opencode/forge/bin/forge.mjs models --main <provider/model>       # pin the main agents (default: inherit)
   ```
-  Or override per agent in `opencode.json`: `{"agent": {"forge-planner": {"model": "provider/model"}}}` (allowed by the
+  Restart OpenCode afterwards (on 2.x also `opencode service restart` if the old model is still used). You can also
+  override one agent in `opencode.json`: `{"agent": {"forge-planner": {"model": "provider/model"}}}` (allowed by the
   clash check, because it only changes settings).
 
-## Use
+## Commands and skills
 
-| Command | What it does |
+Type these in OpenCode (in the repository Forge is installed in). Arguments go after the command, like
+`/forge-review 1234`. Commands marked **ADO** need Azure DevOps access — an MCP server or your own CLI skills (see
+[Optional: Azure DevOps](#optional-azure-devops)); without it they do the local part and leave the results in `.forge/`.
+
+| Command | In one line |
 |---|---|
-| `/forge <idea>` | Full pipeline: plan → critique → build → verify → integrate → review → finish |
-| `/forge-ticket <work item id>` | Same pipeline from an Azure Boards work item. Each acceptance criterion must be traced by a check; commits mention `#id`; the PR is linked to the work item |
-| `/forge-pr` | Ready to raise: sync with main/master → build/test/lint + secret scan → push → create the PR (generated description, linked work items) → review it |
-| `/forge-address-review <PR>` | Work through a PR's open comments: one verified fix per actionable thread on the PR branch, push, then reply on every thread (fixed → Fixed, answered → Closed or left Active). Driven by `forge advance --address`, like `/forge`; replies are posted only once the fixes are on the PR branch |
-| `/forge-ci [build id]` | Triage a failed pipeline run (logs through the pipelines tools). Build/test/lint failures become a fix run; infrastructure or flaky failures are reported, not "fixed" |
-| `/forge-deps [--min-severity high]` | Scan NuGet and npm for vulnerable packages and patch them, one upgrade per task, each verified (advisory gone, build/tests still pass) |
-| `/forge-release-notes [from] [to]` | Release notes from merged PRs, conventional commits and work-item titles (default: last tag → HEAD); a copy goes to the vault |
-| `/forge-wiki <page> [runId]` | Update an Azure DevOps wiki page from a Forge run or described changes |
-| `/forge-memory <question>` | Answer from the team's Obsidian vault (Confluence notes, past OpenCode sessions, Forge lessons) |
-| `/forge-plan <idea>` | Plan only, with the planner (its own model). Ends with `PLAN VALID` and a run id |
-| `/forge-build [runId]` | Accept and build a planned run (default: the current run) |
-| `/forge-resume [runId]` | Requeue tasks a crashed session left in flight, then continue |
-| `/forge-review <PR id or URL>` | Standalone multi-lens review of an Azure DevOps PR, posted as comments |
-| `/forge-status [runId]` | Show run status |
-| `/forge-models [model id \| filter \| planner …]` | Like `/models`, for Forge's agents: lists the models OpenCode offers by provider, lets you pick the worker (and planner) model, switches Forge's agents and checks the result |
-| `/forge-sync [--base <branch>]` | Bring your feature branch up to date with main/master before you commit, push or open a PR (see below) |
+| [`/forge <idea>`](#forge-idea) | Plan, build, verify, integrate and review an idea end to end |
+| [`/forge-ticket <id>`](#forge-ticket-work-item-id) | The same, from an Azure Boards work item **(ADO)** |
+| [`/forge-review <PR>`](#forge-review-pr-id-or-url) | Multi-lens review of a PR, posted as ranked comments **(ADO)** |
+| [`/forge-address-review <PR>`](#forge-address-review-pr-id-or-url) | Fix the PR's open review comments, push, reply on every thread **(ADO)** |
+| [`/forge-pr`](#forge-pr) | Sync, check, push, open the PR and review it **(ADO)** |
+| [`/forge-ci [build]`](#forge-ci-build-id) | Triage a failed pipeline build and fix it if it's code **(ADO)** |
+| [`/forge-deps`](#forge-deps) | Patch vulnerable NuGet/npm packages, one verified upgrade per task |
+| [`/forge-sync`](#forge-sync) | Bring your feature branch up to date with main/master |
+| [`/forge-plan <idea>`](#forge-plan-idea-and-forge-build-runid) | Plan only; build later with `/forge-build` |
+| [`/forge-build [runId]`](#forge-plan-idea-and-forge-build-runid) | Build a run that was planned with `/forge-plan` |
+| [`/forge-resume [runId]`](#forge-resume-runid-and-forge-status-runid) | Continue a run an interrupted session left behind |
+| [`/forge-status [runId]`](#forge-resume-runid-and-forge-status-runid) | Show where a run is |
+| [`/forge-release-notes [from] [to]`](#forge-release-notes-from-to) | Release notes between two refs **(ADO for PR/work-item titles)** |
+| [`/forge-wiki <page> …`](#forge-wiki-page-runid-or-description) | Update an Azure DevOps wiki page **(ADO)** |
+| [`/forge-memory <question>`](#forge-memory-question) | Answer from the team's Obsidian vault |
+| [`/forge-models …`](#forge-models) | Choose the models Forge's subagents use |
 
-Headless: `opencode run --command forge-review 1234`, or `opencode run --agent forge "Add CSV export to the orders page"`. A headless
-`/forge` run that needs your decision ends with its questions; set `plan.askUser: false` to have it decide on its own.
+### `/forge <idea>`
+The full pipeline. You can also press **Tab** to the `forge` agent and just type the idea.
+```
+/forge Add CSV export to the orders page, with a test for the header row
+```
+The planner splits the idea into small tasks with checks; the critic challenges the plan; builders implement one task
+each; the verifier re-runs the checks and the scope check; each task is committed on a new branch `forge/<runId>`;
+the run-level checks run; the review lenses review the whole diff and P1 findings become fix tasks. If the idea leaves
+a decision open, Forge stops first and asks you numbered questions — answer in the chat (or say "use the defaults").
+You end up on the `forge/<runId>` branch with one commit per task and a report in `.forge/runs/<runId>/`. Nothing is
+pushed unless `delivery.createPullRequest` is on.
 
-Run `/forge-review` from a clone of the PR's repository. Forge fetches the PR branches into
-`refs/forge-review/<id>/*` and reads files at the PR commit, so your checkout and branches are never touched.
+### `/forge-ticket <work item id>`
+```
+/forge-ticket 48213
+```
+Like `/forge`, but the goal and acceptance criteria come from the Azure Boards work item. Every acceptance criterion
+must be covered by a check in the plan, commits mention `#48213`, and if a PR is created it is linked to the work item.
+
+### `/forge-review <PR id or URL>`
+Point it at a pull request and it runs the full review and comments on the PR:
+```
+/forge-review 1234
+/forge-review https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/1234
+```
+* **Where to run it:** in a clone of the PR's repository (any branch — your checkout is never touched). A bare id
+  works when `origin` is that Azure DevOps repository; otherwise paste the PR's URL.
+* **What happens:** Forge reads the PR (source/target branches) through Azure DevOps, fetches both branches into
+  `refs/forge-review/<id>/*`, and runs the review lenses in parallel — standards, consistency with the app,
+  errors/vulnerabilities/regressions, test coverage, and migrations when SQL/migrations changed. The CLI merges
+  duplicates and ranks everything **P1…P4** (see [The review](#the-review)). It checks the PR's existing comments, so
+  a re-run only posts new findings.
+* **What you get on the PR:** one inline comment per finding on the exact lines, plus a summary thread with the
+  verdict and the ranked list. Forge never votes, approves or rejects. Locally: `.forge/reviews/<id>/summary.md`.
+* **Review a Forge run instead:** `/forge-review <runId>` reviews that run's diff (and posts to its PR if it has one).
+* Headless (CI or a script): `opencode run --command forge-review 1234`.
+
+### `/forge-address-review <PR id or URL>`
+```
+/forge-address-review 1234
+```
+Works through the PR's open comment threads: checks out the PR branch, plans one fix task per actionable thread (and a
+written answer for questions), builds and verifies them like `/forge`, pushes the PR branch (never force), then replies
+on every thread — "Fixed" with the commit for fixes, "Closed" or left "Active" for answers. Replies are only posted
+once the fixes are actually on the PR branch; if the push didn't happen, nothing is posted and Forge tells you.
+
+### `/forge-pr`
+```
+/forge-pr
+/forge-pr --base develop draft
+```
+For when your branch is ready: syncs with main/master, runs build/test/lint and a secret scan, pushes the branch,
+creates the PR (description generated from the commits, work items linked, draft if you say so), then reviews it like
+`/forge-review`. Never pushes to main/master.
+
+### `/forge-ci [build id]`
+```
+/forge-ci 90211
+/forge-ci
+```
+Reads the failed build and its logs (without an id: the latest failed build of the current branch). Build, test and
+lint failures become a Forge fix run; infrastructure problems and flaky tests are reported, not "fixed".
+
+### `/forge-deps`
+```
+/forge-deps
+/forge-deps --min-severity high
+```
+Scans NuGet and npm for packages with known vulnerabilities and patches them, one upgrade per task. Each upgrade is
+verified: the advisory is gone and the build/tests still pass.
+
+### `/forge-sync`
+```
+/forge-sync
+/forge-sync --base develop
+```
+Before you commit, push or open a PR: stashes your uncommitted work, fetches, merges the latest main/master into your
+branch and restores your work. On conflicts, the `forge-conflict-resolver` proposes a merged file per conflict and you
+approve each one. Details in [Syncing your feature branch](#syncing-your-feature-branch-with-mainmaster). Uses the
+`forge-sync` skill, so you can also just ask any agent to "sync my branch with main".
+
+### `/forge-plan <idea>` and `/forge-build [runId]`
+```
+/forge-plan Split the invoice service into read and write handlers
+/forge-build
+```
+`/forge-plan` creates a run and writes a validated plan (with the planner's model) without building anything. Look at
+`.forge/runs/<runId>/plan.json` (or ask the planner to change it), then `/forge-build` (default: the current run)
+builds it.
+
+### `/forge-resume [runId]` and `/forge-status [runId]`
+`/forge-status` shows a run's tasks and where it is (default: the current run). `/forge-resume` continues a run after
+OpenCode was closed or crashed mid-run: tasks that were in flight are requeued, then the pipeline carries on.
+
+### `/forge-release-notes [from] [to]`
+```
+/forge-release-notes
+/forge-release-notes v2.3.0 v2.4.0
+```
+Release notes from the merged PRs, conventional commits and work-item titles between two refs (default: the last tag
+→ HEAD). A copy goes to the vault when one is configured.
+
+### `/forge-wiki <page> [runId or description]`
+```
+/forge-wiki /Services/Orders 20261210-0930-csv-export
+```
+Updates an Azure DevOps wiki page from a Forge run (or a description of the changes): changes only the affected
+sections, shows you a summary, then publishes. Creates a page only if you ask for a new one.
+
+### `/forge-memory <question>`
+```
+/forge-memory how do we version public APIs?
+```
+Answers from the team's Obsidian vault — Confluence notes, past OpenCode sessions and Forge's lessons — and cites the
+notes. Read-only. Needs a vault (see [Team memory](#team-memory-your-obsidian-vault)).
+
+### `/forge-models`
+```
+/forge-models
+/forge-models luna
+/forge-models <provider/model>
+/forge-models planner <provider/model | inherit>
+```
+Like `/models`, but for Forge's subagents (the **worker** model) and the planner. Without arguments it shows the
+current settings and every model OpenCode offers, grouped by provider, and asks. A word filters the list; a model id
+sets the worker model directly. It checks the change with OpenCode (rolled back on any problem); restart OpenCode
+afterwards. The `forge` agent itself follows `/models` — see [Models](#models).
+
+### Skills
+OpenCode skills that any agent can use — including your own agents, not just Forge's:
+
+| Skill | Use it by | What it does |
+|---|---|---|
+| `forge-sync` | `/forge-sync`, or asking any agent to sync your branch with main | Stash → fetch → merge main/master → unstash, with approved conflict proposals |
+| `forge-memory` | `/forge-memory`, or asking any agent about team knowledge | Read-only search of the Obsidian vault, answers with citations |
+
+Forge's agents also read three **guides** that are not OpenCode skills, so your own agents never see them:
+`debugging`, `tdd` and `verification` (`forge guide <name>`).
+
+### From the terminal and headless
+Everything runs through Forge's CLI, which you can call yourself from the repository:
+```bash
+node .opencode/forge/bin/forge.mjs help                 # every command
+node .opencode/forge/bin/forge.mjs run status           # the current run
+node .opencode/forge/bin/forge.mjs models --list        # Forge's models and the ones OpenCode offers
+node .opencode/forge/bin/forge.mjs ado                  # how Forge reaches Azure DevOps (mcp or skills)
+```
+Headless: `opencode run --agent forge "Add CSV export to the orders page"` (on OpenCode 1.x also
+`opencode run --command forge-review 1234`). A headless `/forge` run that needs your decision ends with its questions;
+set `plan.askUser: false` to have it decide on its own.
 
 ## Speed
 
@@ -409,8 +561,7 @@ which are built, verified and re-reviewed once (`review.maxFixRounds`).
 * **`forge-conflict-resolver`** is used by `forge-sync` on merge conflicts. It proposes a merged file per conflict
   under `.forge/sync/proposals/`. You approve each one, then `forge sync --accept` applies it (it refuses proposals
   that still contain conflict markers) and `--continue` finishes.
-* **Skills** registered with OpenCode (usable by any agent, including yours): `forge-sync` (sync your branch with
-  main when you ask) and `forge-memory` (answer from the Obsidian vault, read-only).
+* **Skills:** see [Skills](#skills).
 * **Guides used only by Forge's agents:** `debugging` (systematic root-cause procedure, used by builders after
   repeated failures), `tdd` and `verification` (evidence before claiming done). They are not OpenCode skills, so your
   own agents never see them; Forge's agents read them with `forge guide <name>`. The text is original, written in the

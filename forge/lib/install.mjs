@@ -126,7 +126,7 @@ export function renderAgent(tpl, { target, vars, partials, models, ado }) {
   const fm = ["---", `${GENERATED_MARK} — edit forge.json and run \`forge models\` instead of editing this file`];
   fm.push(`description: ${q(meta.description)}`);
   fm.push(`mode: ${meta.mode}`);
-  const model = meta.model === "planner" ? models.planner : meta.model === "worker" ? models.default : meta.model;
+  const model = meta.model === "planner" ? models.planner : meta.model === "main" ? (models.main ?? "inherit") : meta.model === "worker" ? models.default : meta.model;
   if (model && model !== "inherit") fm.push(`model: ${q(model)}`);
   if (meta.steps) fm.push(`steps: ${meta.steps}`);
   if (meta.color) fm.push(`color: ${q(meta.color)}`);
@@ -771,7 +771,9 @@ function installOnce(opts) {
   const models = deepMerge({ ...DEFAULTS.models }, userCfg.models ?? {});
   if (opts.model) models.default = opts.model;
   if (opts.planner) models.planner = opts.planner;
+  if (opts.main) models.main = opts.main;
   const resolved = {
+    main: resolveModel(models.main, { listing: opts.listing, cwd: projectDir }),
     default: resolveModel(models.default, { listing: opts.listing, cwd: projectDir }),
     planner: resolveModel(models.planner, { listing: opts.listing, cwd: projectDir }),
   };
@@ -890,7 +892,7 @@ function namesOf(rels) {
 }
 
 /** Change the worker/planner model of an existing install and re-render the agent files (same safety checks). */
-export function reconfigureModels({ home = FORGE_HOME, model, planner, ado: adoChange, listing, opencodeBin, verify = true } = {}) {
+export function reconfigureModels({ home = FORGE_HOME, model, planner, main, ado: adoChange, listing, opencodeBin, verify = true } = {}) {
   const manifest = readJsonIfExists(path.join(home, MANIFEST));
   if (!manifest) throw new ForgeError(`No install manifest in ${home}. Install with \`oc-forge install\` first.`);
   const cfgFile = path.join(home, "forge.json");
@@ -903,8 +905,9 @@ export function reconfigureModels({ home = FORGE_HOME, model, planner, ado: adoC
   const models = deepMerge({ ...DEFAULTS.models }, userCfg.models ?? {});
   if (model) models.default = model;
   if (planner) models.planner = planner;
+  if (main) models.main = main;
   const cwd = manifest.projectDir ?? process.cwd();
-  const resolved = { default: resolveModel(models.default, { listing, cwd }), planner: resolveModel(models.planner, { listing, cwd }) };
+  const resolved = { main: resolveModel(models.main, { listing, cwd }), default: resolveModel(models.default, { listing, cwd }), planner: resolveModel(models.planner, { listing, cwd }) };
   const outputs = buildOutputs({ templatesDir: path.join(home, "templates"), target: manifest.target, configRoot: manifest.configRoot, scope: manifest.scope, projectDir: manifest.projectDir, models: resolved, ado });
   for (const o of outputs) {
     const dest = path.join(manifest.configRoot, o.rel);
@@ -1013,7 +1016,8 @@ export function doctor({ root, home = FORGE_HOME }) {
     pass(`installed ${manifest.scope} (${manifest.target}) in ${manifest.configRoot}`);
     const missing = manifest.files.filter((f) => !fs.existsSync(path.join(manifest.configRoot, f)));
     missing.length ? fail(`missing generated files: ${missing.join(", ")}`) : pass(`${manifest.files.length} agent/command files present`);
-    manifest.models.default ? pass(`worker model (all agents except planner): ${manifest.models.default}`) : fail("worker model not resolved");
+    pass(`main model (forge and the agents you talk to): ${(manifest.models.main ?? "inherit") === "inherit" ? "inherit (your /models choice)" : manifest.models.main}`);
+    manifest.models.default ? pass(`worker model (Forge's subagents except the planner): ${manifest.models.default}`) : fail("worker model not resolved");
     pass(`planner model: ${manifest.models.planner === "inherit" ? "inherit (choose in the TUI with /models)" : manifest.models.planner}`);
   }
   if (root && fs.existsSync(path.join(root, ".git"))) {

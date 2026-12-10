@@ -2,7 +2,7 @@
 {
   "description": "Forge reviewer: reviews an Azure DevOps pull request (or a Forge run) with parallel reviewer subagents — coding standards, consistency with the app, errors/endpoints/vulnerabilities, test coverage, and migrations when they change — ranks findings P1..P4 and posts them as PR comments.",
   "mode": "subagent",
-  "model": "worker",
+  "model": "main",
   "ado": true,
   "steps": 120,
   "color": "#F43F5E",

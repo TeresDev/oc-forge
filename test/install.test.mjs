@@ -366,7 +366,7 @@ test("forge models --list: current Forge models and OpenCode's models by provide
   install({ dir, model: "gw/luna", opencodeBin: FAKE_OC });
   const cli = (...a) => spawnSync(process.execPath, [path.join(dir, ".opencode/forge/bin/forge.mjs"), ...a], { cwd: dir, env: { ...process.env, FORGE_OPENCODE_BIN: FAKE_OC, PWD: dir }, encoding: "utf8" });
   const all = JSON.parse(cli("models", "--list", "--json").stdout);
-  assert.deepEqual(all.current, { worker: "gw/luna", planner: "inherit" });
+  assert.deepEqual(all.current, { main: "inherit", worker: "gw/luna", planner: "inherit" });
   assert.deepEqual(all.providers, { gateway: ["gateway/gpt-6-luna"], anthropic: ["anthropic/claude-opus-5-5"] });
   assert.deepEqual(JSON.parse(cli("models", "--list", "--filter", "luna", "--json").stdout).providers, { gateway: ["gateway/gpt-6-luna"] });
   assert.deepEqual(JSON.parse(cli("models", "--list", "--filter", "anthropic", "--json").stdout).providers, { anthropic: ["anthropic/claude-opus-5-5"] });

@@ -165,7 +165,8 @@ test("OpenCode spawns Forge subagents on the Luna model; planner uses its own mo
     // 1. Install with auto:luna detection against the real `opencode models`.
     const inst = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "install", "--planner", "gateway/planner-x"], { cwd: dir, env: { ...env, PWD: dir }, encoding: "utf8" });
     assert.equal(inst.status, 0, inst.stderr + inst.stdout);
-    assert.match(inst.stdout, /worker model \(all agents except planner\): gateway\/gpt-6-luna/);
+    assert.match(inst.stdout, /worker model \(Forge's subagents except the planner\): gateway\/gpt-6-luna/);
+    assert.match(inst.stdout, /main model \(forge and the agents you talk to\): inherit/);
 
     // 2. Orchestrator → builder subagent → bash.
     const run = await runOpencode(dir, env, ["run", "--agent", "forge", "--format", "json", "Build the thing"]);
@@ -174,7 +175,7 @@ test("OpenCode spawns Forge subagents on the Luna model; planner uses its own mo
     const builderReqs = gw.log.filter((l) => l.agent === "Forge builder");
     assert.ok(forgeReqs.length >= 2, `orchestrator was called (log: ${JSON.stringify(gw.log.map((l) => l.agent))}; stderr: ${run.err.slice(-2000)})`);
     assert.ok(builderReqs.length >= 3, `builder subagent was spawned and ran its tools (stderr: ${run.err.slice(-2000)})`);
-    assert.ok(forgeReqs.every((l) => l.model === "gpt-6-luna"), "orchestrator runs on Luna");
+    assert.ok(forgeReqs.every((l) => l.model === "planner-x"), `the forge agent follows the session model (/models): ${JSON.stringify(forgeReqs.map((l) => l.model))}`);
     assert.ok(builderReqs.every((l) => l.model === "gpt-6-luna"), "builder subagent runs on Luna");
     assert.ok(forgeReqs[0].tools.includes("task"), "orchestrator can launch subagents");
     assert.ok(!builderReqs[0].tools.includes("task"), "builders cannot launch subagents");
@@ -351,7 +352,7 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
       assert.ok(agents.has(a), `${a} ran`);
     }
     for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) {
-      assert.equal(l.model, l.agent === "Forge planner" ? "planner-x" : "gpt-6-luna", `${l.agent} model`);
+      assert.equal(l.model, expectedModel(l.agent), `${l.agent} model`);
     }
     // No tool call was refused by a permission rule anywhere in the pipeline.
     const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => REFUSED.test(r)).map((r) => `${l.agent}: ${r.slice(0, 200)}`));
@@ -383,6 +384,10 @@ test("full Forge pipeline runs through OpenCode: plan → build → verify → c
   }
 });
 
+/** The agents you talk to follow the session model (/models; gpt-6-main in these configs); subagents run on Luna. */
+const MAIN_AGENTS = new Set(["Forge", "Forge reviewer", "Forge address-review", "Forge shipper", "Forge docs"]);
+const expectedModel = (agent) => (MAIN_AGENTS.has(agent) ? "gpt-6-main" : agent === "Forge planner" ? "planner-x" : "gpt-6-luna");
+
 function writeGatewayConfig(dir, port, extra = {}) {
   fs.writeFileSync(
     path.join(dir, "opencode.json"),
@@ -394,11 +399,16 @@ function writeGatewayConfig(dir, port, extra = {}) {
           npm: "@ai-sdk/openai-compatible",
           name: "Mock API gateway",
           options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "test" },
-          models: { "gpt-6-luna": { name: "GPT-6 Luna (mock)", tool_call: true }, "planner-x": { name: "Planner (mock)", tool_call: true } },
+          models: {
+            "gpt-6-luna": { name: "GPT-6 Luna (mock)", tool_call: true },
+            "planner-x": { name: "Planner (mock)", tool_call: true },
+            "gpt-6-main": { name: "Session model (mock)", tool_call: true },
+          },
         },
       },
-      model: "gateway/planner-x",
-      small_model: "gateway/planner-x",
+      // The model selected with /models: the agents you talk to follow it (GPT-style id, so OpenCode offers apply_patch).
+      model: "gateway/gpt-6-main",
+      small_model: "gateway/gpt-6-main",
       autoupdate: false,
       share: "disabled",
     }),
@@ -506,7 +516,7 @@ test("/forge-review posts ranked findings to the Azure DevOps PR through the MCP
     assert.ok(reviewer[0].tools.some((t) => t.endsWith("repo_pull_request_thread_write")), `ADO MCP tools visible: ${reviewer[0].tools}`);
     // 2.x: Code Mode is off for Forge's agents, so MCP tools are direct tools (not only reachable through `execute`).
     if (V2) assert.ok(!reviewer[0].rawTools.includes("execute"), `no Code Mode for Forge agents: ${reviewer[0].rawTools}`);
-    for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) assert.equal(l.model, "gpt-6-luna", `${l.agent} on Luna`);
+    for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) assert.equal(l.model, expectedModel(l.agent), `${l.agent} model`);
     const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => REFUSED.test(r)));
     assert.deepEqual(refusals, []);
 
@@ -791,9 +801,9 @@ test("/forge-address-review fixes a review comment on the PR branch, pushes, and
       path.join(dir, ".opencode", "opencode.json"),
       JSON.stringify({
         $schema: "https://opencode.ai/config.json",
-        provider: { gateway: { npm: "@ai-sdk/openai-compatible", name: "gw", options: { baseURL: `http://127.0.0.1:${gw.port}/v1`, apiKey: "t" }, models: { "gpt-6-luna": { name: "Luna", tool_call: true }, "planner-x": { name: "P", tool_call: true } } } },
-        model: "gateway/planner-x",
-        small_model: "gateway/planner-x",
+        provider: { gateway: { npm: "@ai-sdk/openai-compatible", name: "gw", options: { baseURL: `http://127.0.0.1:${gw.port}/v1`, apiKey: "t" }, models: { "gpt-6-luna": { name: "Luna", tool_call: true }, "planner-x": { name: "P", tool_call: true }, "gpt-6-main": { name: "Session", tool_call: true } } } },
+        model: "gateway/gpt-6-main",
+        small_model: "gateway/gpt-6-main",
         mcp: { "azure-devops": { type: "local", command: [process.execPath, path.join(REPO, "test/e2e/mock-ado-mcp.mjs")], environment: { MOCK_ADO_LOG: adoLog, MOCK_ADO_PR: JSON.stringify(pr), MOCK_ADO_THREADS: JSON.stringify(threads) }, enabled: true } },
       }),
     );
@@ -806,7 +816,7 @@ test("/forge-address-review fixes a review comment on the PR branch, pushes, and
     assert.match(JSON.stringify(main.at(-1)?.reply), /ADDRESSED/, `finished; stderr: ${run.err.slice(-1500)}`);
     const refusals = gw.log.flatMap((l) => l.toolResults.filter((r) => REFUSED.test(r)).map((r) => `${l.agent}: ${r.slice(0, 160)}`));
     assert.deepEqual([...new Set(refusals)], []);
-    for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) assert.equal(l.model, l.agent === "Forge planner" ? "planner-x" : "gpt-6-luna", l.agent);
+    for (const l of gw.log.filter((x) => x.agent.startsWith("Forge"))) assert.equal(l.model, expectedModel(l.agent), l.agent);
 
     // The fix is committed on the PR branch and pushed to origin.
     assert.match(g(origin, "show", "feature/sum:src/sum.js"), /throw new TypeError/);

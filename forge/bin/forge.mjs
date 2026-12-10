@@ -97,7 +97,7 @@ CONFIG
   forge config show | get <key> | path
   forge guide [debugging|tdd|verification]   Forge's working guides (for Forge's agents; list them with no name)
   forge doctor
-  forge models [--model provider/model] [--planner provider/model|inherit]   re-render agents
+  forge models [--model provider/model] [--planner provider/model|inherit] [--main provider/model|inherit]   re-render agents
   forge models --list [--filter text]   current Forge models + the models OpenCode offers, by provider
   forge ado [--via mcp|skills] [--skill name[,name]]   show / change how Forge reaches Azure DevOps (re-renders agents)
 
@@ -559,12 +559,12 @@ async function main(argv) {
           );
         }
         return out({
-          current: { worker: m?.models?.default ?? null, planner: m?.models?.planner ?? null },
-          note: "worker = the forge agent and every Forge subagent except the planner",
+          current: { main: m?.models?.main ?? "inherit", worker: m?.models?.default ?? null, planner: m?.models?.planner ?? null },
+          note: "main = forge and the agents you talk to (inherit = your /models choice); worker = every Forge subagent except the planner",
           providers,
         });
       }
-      return out(reconfigureModels({ home: FORGE_HOME, model: str(flags.model), planner: str(flags.planner) }));
+      return out(reconfigureModels({ home: FORGE_HOME, model: str(flags.model), planner: str(flags.planner), main: str(flags.main) }));
     }
     case "ado": {
       const { reconfigureModels, adoSettings, findAdoSkills, readManifest } = await import("../lib/install.mjs");
