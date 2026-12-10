@@ -567,7 +567,7 @@ async function main(argv) {
       return out(reconfigureModels({ home: FORGE_HOME, model: str(flags.model), planner: str(flags.planner), main: str(flags.main) }));
     }
     case "ado": {
-      const { reconfigureModels, adoSettings, findAdoSkills, readManifest } = await import("../lib/install.mjs");
+      const { reconfigureModels, adoSettings, adoCommands, findAdoSkills, readManifest } = await import("../lib/install.mjs");
       const { readJsonIfExists } = await import("../lib/util.mjs");
       const skills = str(flags.skill)?.split(",").map((x) => x.trim()).filter(Boolean);
       if (str(flags.via) || skills) {
@@ -575,7 +575,11 @@ async function main(argv) {
       }
       const projectDir = readManifest(FORGE_HOME)?.projectDir ?? root;
       const ado = adoSettings(readJsonIfExists(path.join(FORGE_HOME, "forge.json"), {}), projectDir);
-      return out({ ...ado, detectedSkills: findAdoSkills(projectDir).map((k) => ({ name: k.name, description: k.description, file: k.file })) });
+      return out({
+        ...ado,
+        detectedSkills: findAdoSkills(projectDir).map((k) => ({ name: k.name, description: k.description, file: k.file })),
+        allowedCommands: ado.via === "skills" ? adoCommands(ado, projectDir) : [],
+      });
     }
     default:
       throw new ForgeError(`Unknown command "${pos.join(" ")}". Run \`forge help\`.`);

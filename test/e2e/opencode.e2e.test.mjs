@@ -546,6 +546,8 @@ test("/forge-review posts ranked findings to the Azure DevOps PR through the MCP
 // ------------------------------------------------------------------------------------------------
 // Azure DevOps through the team's own CLI skill instead of an MCP server (`install --ado skills`).
 test("--ado skills: Forge agents load the team's Azure DevOps skill and may run az (never deletions); builders may not", { skip: !available && "opencode binary not found", timeout: 600_000 }, async () => {
+  let skillDir = "";
+  let outsider = "";
   const gw = await startMockGateway((req) => {
     const done = req.toolResults.length;
     switch (req.agent) {
@@ -557,7 +559,9 @@ test("--ado skills: Forge agents load the team's Azure DevOps skill and may run 
         }
         if (done === 1) return { toolCall: { name: "bash", args: { command: "az repos pr show --id 7 --output json > .forge/pr.json", description: "Get the PR" } } };
         if (done === 2) return { toolCall: { name: "bash", args: { command: "az repos pr delete --id 7", description: "Try a deletion" } } };
-        if (done === 3) return { toolCall: { name: "task", args: { subagent_type: "forge-builder", description: "build one task", prompt: "Execute the Forge task brief at .forge/runs/x/tasks/T1/brief-1.md" } } };
+        if (done === 3) return { toolCall: { name: "bash", args: { command: `sh ${skillDir}/scripts/threads.sh > .forge/threads.json`, description: "Run the skill's script" } } };
+        if (done === 4) return { toolCall: { name: "bash", args: { command: `sh ${outsider}`, description: "Run a script from elsewhere" } } };
+        if (done === 5) return { toolCall: { name: "task", args: { subagent_type: "forge-builder", description: "build one task", prompt: "Execute the Forge task brief at .forge/runs/x/tasks/T1/brief-1.md" } } };
         return { text: "ADO SKILL FLOW DONE" };
       case "Forge builder":
         if (done === 0) return { toolCall: { name: "bash", args: { command: "az repos pr list --output json", description: "Try az" } } };
@@ -576,7 +580,13 @@ test("--ado skills: Forge agents load the team's Azure DevOps skill and may run 
     env.PATH = `${bin}${path.delimiter}${env.PATH}`;
     fs.mkdirSync(path.join(dir, ".forge"), { recursive: true });
     fs.mkdirSync(path.join(dir, ".opencode/skills/ado-cli"), { recursive: true });
-    fs.writeFileSync(path.join(dir, ".opencode/skills/ado-cli/SKILL.md"), "---\nname: ado-cli\ndescription: Azure DevOps pull requests and threads with the az CLI\n---\nGet a PR: `az repos pr show --id <id> --output json`.\n");
+    // The skill uses az, and a script of its own for threads (Forge allows scripts from the skill's folder only).
+    skillDir = path.join(dir, ".opencode/skills/ado-cli");
+    fs.mkdirSync(path.join(skillDir, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(skillDir, "scripts/threads.sh"), `echo "threads $*" >> "${calls}"\necho '[{"id": 1}]'\n`);
+    outsider = path.join(bin, "elsewhere.sh");
+    fs.writeFileSync(outsider, `echo "outsider ran" >> "${calls}"\n`);
+    fs.writeFileSync(path.join(skillDir, "SKILL.md"), "---\nname: ado-cli\ndescription: Azure DevOps pull requests and threads with the az CLI\n---\nGet a PR: `az repos pr show --id <id> --output json`.\nList threads:\n```bash\nsh {baseDir}/scripts/threads.sh <id>\n```\n");
     fs.writeFileSync(
       path.join(dir, "opencode.json"),
       JSON.stringify({
@@ -595,14 +605,16 @@ test("--ado skills: Forge agents load the team's Azure DevOps skill and may run 
     if (process.env.FORGE_E2E_DEBUG) console.error(JSON.stringify(gw.log.map(({ agent, toolResults, reply }) => ({ agent, toolResults: toolResults.map((t) => t.slice(0, 200)), reply })), null, 1));
     const forgeReqs = gw.log.filter((l) => l.agent === "Forge");
     const builderReqs = gw.log.filter((l) => l.agent === "Forge builder");
-    assert.ok(forgeReqs.length >= 5, `orchestrator ran the whole flow (log: ${JSON.stringify(gw.log.map((l) => l.agent))}; stderr: ${run.err.slice(-2000)})`);
+    assert.ok(forgeReqs.length >= 7, `orchestrator ran the whole flow (log: ${JSON.stringify(gw.log.map((l) => l.agent))}; stderr: ${run.err.slice(-2000)})`);
     assert.match(forgeReqs[1].toolResults[0], /az repos pr show/, "the skill's instructions were loaded");
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".forge/pr.json"), "utf8")).pullRequestId, 7, "az ran and its JSON was saved");
     assert.match(forgeReqs[3].toolResults[2] ?? "", /denied|not allowed|permission|rejected/i, "az deletions are refused");
     assert.match(builderReqs[1]?.toolResults[0] ?? "", /denied|not allowed|permission|rejected/i, "builders may not run az");
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, ".forge/threads.json"), "utf8")), [{ id: 1 }], "the skill's own script ran");
+    assert.match(forgeReqs[5].toolResults[4] ?? "", /denied|not allowed|permission|rejected/i, "a script from outside the skill is refused");
     const log = fs.readFileSync(calls, "utf8");
     assert.match(log, /repos pr show --id 7/);
-    assert.doesNotMatch(log, /delete|pr list/, "neither the deletion nor the builder's az call ran");
+    assert.doesNotMatch(log, /delete|pr list|outsider ran/, "neither the deletion, the outside script nor the builder's az call ran");
   } finally {
     await gw.close();
   }

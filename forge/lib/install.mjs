@@ -108,13 +108,70 @@ function permissionYaml(perm, target, vars, partials) {
 export function adoShellRules(ado) {
   if (ado?.via !== "skills") return {};
   const rules = {};
-  for (const c of ado.commands ?? []) rules[c] = "allow";
-  if ((ado.commands ?? []).some((c) => /^az\b/.test(c))) {
+  const commands = ado.commands ?? [];
+  for (const c of commands) rules[c] = "allow";
+  // Deletions are never allowed, whatever the skill uses.
+  if (commands.some((c) => /^az\b/.test(c))) {
     rules["az * delete*"] = "deny";
     rules["az devops invoke*DELETE*"] = "deny";
     rules["az devops invoke*delete*"] = "deny";
   }
+  if (commands.some((c) => /^(curl|wget)\b/i.test(c))) {
+    for (const r of ["curl *-X DELETE*", "curl *--request DELETE*", "curl *-XDELETE*"]) rules[r] = "deny";
+  }
+  if (commands.some((c) => /^(invoke-restmethod|irm|invoke-webrequest|iwr)\b/i.test(c))) {
+    for (const r of ["Invoke-RestMethod *-Method Delete*", "irm *-Method Delete*", "Invoke-WebRequest *-Method Delete*", "iwr *-Method Delete*"]) rules[r] = "deny";
+  }
   return rules;
+}
+
+const SCRIPT_RUNNERS = new Set(["pwsh", "pwsh.exe", "powershell", "powershell.exe", "node", "python", "python3", "py", "bash", "sh"]);
+const REST_CLIENTS = new Set(["curl", "wget", "invoke-restmethod", "irm", "invoke-webrequest", "iwr"]);
+// Harmless helpers that skills pipe JSON through.
+const PIPE_HELPERS = new Set(["jq", "convertfrom-json", "convertto-json", "select-object", "where-object", "out-file", "format-table", "format-list"]);
+
+/**
+ * The shell permission patterns a skill needs, read from its SKILL.md (fenced code blocks and inline code):
+ * `az *`; scripts inside the skill's own folder, run through an interpreter or directly; REST clients calling
+ * dev.azure.com; and JSON helpers such as jq. Anything else the skill mentions is not allowed automatically.
+ */
+export function skillCommandPatterns(file) {
+  const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const folder = path.basename(path.dirname(file));
+  const inSkill = `*skills?${folder}?*`; // `?` matches / and \
+  const lines = [];
+  for (const m of text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) lines.push(...m[1].split(/\r?\n/));
+  for (const m of text.matchAll(/`([^`\n]+)`/g)) lines.push(m[1]);
+  const out = new Set();
+  for (const raw of lines) {
+    const line = raw.trim().replace(/^(\$|>|PS[^>]*>)\s*/, "");
+    if (!line || line.startsWith("#")) continue;
+    for (const part of line.split(/\s*(?:\|\||&&|\||;)\s*/)) {
+      const first = part.trim().replace(/^&\s*/, "").split(/\s+/)[0] ?? "";
+      const word = first.replace(/^["']|["']$/g, "");
+      const lower = word.toLowerCase();
+      if (lower === "az" || lower === "az.cmd") out.add("az *");
+      else if (SCRIPT_RUNNERS.has(lower)) out.add(`${word} ${inSkill}`);
+      else if (REST_CLIENTS.has(lower) && /dev\.azure\.com|visualstudio\.com/i.test(part)) out.add(`${word} *dev.azure.com*`);
+      else if (PIPE_HELPERS.has(lower)) out.add(`${word} *`);
+      else if (/[\\/]/.test(word) && /\.(ps1|sh|py|js|mjs|cmd|bat)$/i.test(word)) {
+        // A script run directly: allow it only from the skill's folder (absolute path, Unix or Windows).
+        out.add(`/${inSkill}`);
+        out.add(`?:${inSkill}`);
+      }
+    }
+  }
+  return [...out];
+}
+
+/** Every command pattern the Azure DevOps agents may run: azureDevOps.commands plus what the skills use. */
+export function adoCommands(ado, projectDir) {
+  const set = new Set(ado.commands ?? []);
+  if (ado.via === "skills" && ado.detectCommands !== false) {
+    const skills = ado.skills?.length ? listSkills(projectDir).filter((k) => ado.skills.includes(k.name)) : findAdoSkills(projectDir);
+    for (const k of skills) for (const p of skillCommandPatterns(k.file)) set.add(p);
+  }
+  return [...set];
 }
 
 export function renderAgent(tpl, { target, vars, partials, models, ado }) {
@@ -457,7 +514,7 @@ export function adoSettings(userCfg = {}, projectDir = null) {
  * Installed skills that look like Azure DevOps skills (name or description mentions Azure DevOps / ADO / az),
  * from the places OpenCode loads skills. Forge's own skills are skipped.
  */
-export function findAdoSkills(projectDir) {
+export function listSkills(projectDir) {
   const home = os.homedir();
   const dirs = [
     ...(projectDir ? [".opencode/skills", ".opencode/skill", ".claude/skills", ".agents/skills"].map((d) => path.join(projectDir, d)) : []),
@@ -475,11 +532,14 @@ export function findAdoSkills(projectDir) {
       const fmText = fs.readFileSync(file, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
       const field = (k) => fmText.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^["']|["']$/g, "") ?? "";
       const name = field("name") || entry;
-      const description = field("description");
-      if (/azure|devops|\bado\b|\baz\b/i.test(`${name} ${description}`) && !found.has(name)) found.set(name, { name, description, file });
+      if (!found.has(name)) found.set(name, { name, description: field("description"), file });
     }
   }
   return [...found.values()];
+}
+
+export function findAdoSkills(projectDir) {
+  return listSkills(projectDir).filter((k) => /azure|devops|\bado\b|\baz\b/i.test(`${k.name} ${k.description}`));
 }
 
 function adoSkillsText(ado, projectDir) {
@@ -490,7 +550,8 @@ function adoSkillsText(ado, projectDir) {
   return "Use the installed skill whose name or description mentions Azure DevOps.";
 }
 
-function buildOutputs({ templatesDir, target, configRoot, scope, projectDir, models, ado = adoSettings() }) {
+function buildOutputs({ templatesDir, target, configRoot, scope, projectDir, models, ado: adoIn = adoSettings() }) {
+  const ado = adoIn.via === "skills" ? { ...adoIn, commands: adoCommands(adoIn, projectDir) } : adoIn;
   const partials = loadPartials(templatesDir);
   if (ado.via === "skills") partials["ado-tools"] = partials["ado-tools-skills"];
   const vars = {
@@ -807,6 +868,7 @@ function installOnce(opts) {
     exclude,
     checked: before ? "opencode" : verify ? "opencode-not-found" : "skipped",
     settingsRestoredFrom: restoredFrom,
+    azureDevOps: ado.via === "skills" ? { via: "skills", skills: ado.skills?.length ? ado.skills : findAdoSkills(projectDir).map((k) => k.name), commands: adoCommands(ado, projectDir) } : { via: ado.via },
   };
   if (plan.clashes.length && !opts.dryRun) {
     throw new ForgeError(
@@ -1046,11 +1108,11 @@ export function doctor({ root, home = FORGE_HOME }) {
       else if (wanted) warn(`Azure DevOps skills not found where Forge looks (${missing.join(", ")}) — fine if OpenCode loads them from elsewhere`);
       else if (found.length) pass(`Azure DevOps through skills: ${found.map((k) => k.name).join(", ")} (detected)`);
       else warn("Azure DevOps is set to skills, but no installed skill mentions Azure DevOps — name yours with `forge ado --skill <name>`");
-      if ((ado.commands ?? []).some((c) => /^az\b/.test(c))) {
+      if (adoCommands(ado, manifest?.projectDir ?? root).some((c) => /^az\b/.test(c))) {
         const az = run("az", ["--version"], { timeout: 60_000 });
         az.code === 0 ? pass(`az CLI: ${az.stdout.split(/\r?\n/)[0].trim()}`) : warn("`az` (Azure CLI) not found on PATH — the Azure DevOps skills need it");
       }
-      pass(`Azure DevOps agents may run: ${(ado.commands ?? []).join(", ") || "(nothing)"} (never deletions)`);
+      pass(`Azure DevOps agents may run: ${adoCommands(ado, manifest?.projectDir ?? root).join(", ") || "(nothing)"} (never deletions)`);
     } else {
       const mcp = run(bin, (opencodeMajor(bin) ?? 1) >= 2 ? v2Args(["mcp", "list"]) : ["mcp", "list"], { timeout: 60_000, cwd: root ?? process.cwd() });
       const text = `${mcp.stdout}\n${mcp.stderr}`;

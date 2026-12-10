@@ -177,10 +177,21 @@ Already installed? Switch without reinstalling, from the repository:
 `node .opencode/forge/bin/forge.mjs ado --via skills` (`forge ado` alone shows the setting and the skills it found;
 `--via mcp` switches back). Forge's agents are then told to load your skill for every Azure DevOps step (get a PR,
 list/post/reply to threads, create a PR, work items, builds, wiki) and save the raw JSON it prints. The Azure
-DevOps-facing agents (orchestrator, reviewer, integrator, address, CI triage, docs, shipper) may run `az …` — never
-`az … delete` — and the builders may not run `az` at all. If your skills run something other than `az`, add it to
-`azureDevOps.commands` in `forge.json` (see [docs/CONFIG.md](docs/CONFIG.md)) and run `forge ado --via skills` again.
-`doctor` checks the skill is found and `az` is on PATH.
+DevOps-facing agents (orchestrator, reviewer, integrator, address, CI triage, docs, shipper) may run what your skills
+use, which Forge reads from each skill's `SKILL.md`:
+
+| Your skill uses | Allowed |
+|---|---|
+| `az …` | `az *` (always allowed in skills mode) |
+| its own scripts (`pwsh`/`powershell`/`node`/`python`/`bash`/`sh` `<skill folder>/scripts/…`, or run directly) | only scripts inside that skill's folder |
+| REST calls (`Invoke-RestMethod`, `curl`, …) to `dev.azure.com` | those, to `dev.azure.com` |
+| JSON helpers in pipes (`jq`, `ConvertFrom-Json`, `Select-Object`, `Out-File`) | those |
+
+Deletions are always refused (`az … delete`, `az devops invoke … DELETE`, `-Method Delete`, `curl -X DELETE`), and
+the builders may not run `az` at all. Anything else your skills need can be added to `azureDevOps.commands` in
+`forge.json` (see [docs/CONFIG.md](docs/CONFIG.md)); run `forge ado --via skills` again after changing skills or
+settings. `install`, `doctor` and `forge ado` show exactly what is allowed; `doctor` also checks the skill is found and
+`az` is on PATH.
 
 **B. An MCP server.** With Microsoft's server, add this to `opencode.json` (in the repository or `~/.config/opencode/`):
 

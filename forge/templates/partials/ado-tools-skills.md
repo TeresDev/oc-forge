@@ -22,6 +22,9 @@ Rules:
 - When asked to save an operation's output to a file, save the **raw JSON** the command prints, unmodified — ask the
   CLI for JSON (for `az`: `--output json`) and redirect it straight to the file (`… --output json > <file>`).
 - Post comment and reply text exactly as given: never edit `content`. Never vote on, approve or complete a PR.
+- Use the skill's commands exactly as it shows them — `az …`, or its own scripts. Run a script by its **full path**
+  inside the skill's folder (the skill's base directory + the script's relative path), through the interpreter the
+  skill uses (e.g. `pwsh -File <base>/scripts/Get-Pr.ps1 …`); scripts from anywhere else are refused.
 - Run only the commands the skill tells you to. If a command is refused by a permission rule, or the skill cannot do
   an operation, do not improvise another route: skip that Azure DevOps step, say so clearly in your final reply, and
   point to the files Forge wrote so a human can post them.

@@ -164,6 +164,9 @@ export const DEFAULTS = Object.freeze({
     skills: [],
     // skills mode: shell commands the Azure DevOps-facing Forge agents may run for those skills (builders never can).
     commands: ["az *"],
+    // skills mode: also allow the commands the skills' SKILL.md files use — `az`, scripts inside the skill's own folder
+    // (pwsh/powershell/node/python/bash/sh or run directly) and REST calls to dev.azure.com. Deletions stay refused.
+    detectCommands: true,
   },
 });
 

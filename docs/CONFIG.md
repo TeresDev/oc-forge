@@ -94,7 +94,8 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 |---|---|---|
 | `via` | `"mcp"` | How Forge's agents reach Azure DevOps: `"mcp"` (an Azure DevOps MCP server in OpenCode) or `"skills"` (your own CLI skills in OpenCode). Change with `forge ado --via skills\|mcp` or `oc-forge install --ado …`, which re-render the agents. |
 | `skills` | `[]` | Skills mode: the skill names to use. `[]` = any installed skill whose name or description mentions Azure DevOps. |
-| `commands` | `["az *"]` | Skills mode: shell commands the Azure DevOps-facing agents may run for those skills. Deletions (`az … delete`, `az devops invoke … DELETE`) stay refused; builders can never run `az`. Re-run `forge ado --via skills` after changing it. |
+| `commands` | `["az *"]` | Skills mode: shell commands the Azure DevOps-facing agents may always run. Deletions (`az … delete`, `az devops invoke … DELETE`, `-Method Delete`, `curl -X DELETE`) stay refused; builders can never run `az`. Re-run `forge ado --via skills` after changing it. |
+| `detectCommands` | true | Skills mode: also allow what the skills' `SKILL.md` files use — `az`, scripts inside the skill's own folder, REST calls to `dev.azure.com`, JSON helpers (`jq`, `ConvertFrom-Json`, …). `forge ado` lists the result. |
 
 Example `forge.json`:
 

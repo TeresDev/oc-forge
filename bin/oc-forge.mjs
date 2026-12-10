@@ -115,6 +115,10 @@ function printInstall(m) {
   console.log("  not touched: opencode.json, providers, MCP servers, plugins, and every agent/command/skill that isn't Forge's");
   if (m.exclude) console.log(`  kept out of git: ${m.exclude.lines.length === 1 ? m.exclude.lines[0] : `${m.exclude.lines.length} Forge paths`} added to ${m.exclude.file} (not .gitignore) — use --share to commit them instead`);
   if (m.settingsRestoredFrom) console.log(`  your earlier Forge settings were restored from ${m.settingsRestoredFrom}`);
+  if (m.azureDevOps?.via === "skills") {
+    console.log(`  Azure DevOps: through skills ${m.azureDevOps.skills.join(", ") || "(none found yet — any skill mentioning Azure DevOps)"}`);
+    console.log(`  Azure DevOps agents may run: ${m.azureDevOps.commands.join(", ")} (never deletions)`);
+  }
   console.log(`  main model (forge and the agents you talk to): ${(m.models.main ?? "inherit") === "inherit" ? "inherit — your /models choice" : m.models.main}`);
   console.log(`  worker model (Forge's subagents except the planner): ${m.models.default}`);
   console.log(`  planner model: ${m.models.planner === "inherit" ? "inherit — choose it in the TUI with /models" : m.models.planner}`);

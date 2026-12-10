@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { doctor, findAdoSkills, install, opencodeView, parseJsonc, parseVersion, reconfigureModels, resolveModel, settingsBackupFile, uninstall } from "../forge/lib/install.mjs";
+import { adoCommands, adoShellRules, doctor, findAdoSkills, install, skillCommandPatterns, opencodeView, parseJsonc, parseVersion, reconfigureModels, resolveModel, settingsBackupFile, uninstall } from "../forge/lib/install.mjs";
 import { git, makeRepo, REPO, tmpDir } from "./helpers.mjs";
 
 // Keep these tests away from the real machine: global OpenCode config, home folder, state, and the real binary.
@@ -373,6 +373,47 @@ test("forge models --list: current Forge models and OpenCode's models by provide
   const cmd = read(path.join(dir, ".opencode/commands/forge-models.md"));
   assert.match(cmd, /\nagent: forge\n/);
   assert.match(cmd, /forge\.mjs models --list/);
+});
+
+test("skills mode allows what the skills actually use: az, scripts in the skill's folder, REST to dev.azure.com", () => {
+  const dir = makeRepo();
+  const skill = (name, body) => {
+    fs.mkdirSync(path.join(dir, ".opencode/skills", name), { recursive: true });
+    const file = path.join(dir, ".opencode/skills", name, "SKILL.md");
+    fs.writeFileSync(file, `---\nname: ${name}\ndescription: Azure DevOps helper\n---\n${body}\n`);
+    return file;
+  };
+  const azSkill = skill("ado-az", "Get a PR:\n```bash\naz repos pr show --id <id> --output json | jq .\n```\nThreads: `az devops invoke --area git --resource pullRequestThreads --route-parameters project=P`.\nNever `git push` here.");
+  assert.deepEqual(skillCommandPatterns(azSkill).sort(), ["az *", "jq *"]);
+
+  const psSkill = skill(
+    "ado-ps",
+    "```powershell\nPS> pwsh -File {baseDir}/scripts/Get-Pr.ps1 -Id 12 | ConvertFrom-Json\n& powershell -NoProfile -File \"{baseDir}\\scripts\\Reply.ps1\"\nInvoke-RestMethod -Uri \"https://dev.azure.com/org/P/_apis/git/pullrequests/12\" -Headers $h\n```\nOr run `./scripts/get-pr.sh 12` directly. Clean up with `rm -rf /tmp/x`.",
+  );
+  const ps = skillCommandPatterns(psSkill);
+  for (const p of ["pwsh *skills?ado-ps?*", "powershell *skills?ado-ps?*", "Invoke-RestMethod *dev.azure.com*", "ConvertFrom-Json *", "/*skills?ado-ps?*", "?:*skills?ado-ps?*"]) {
+    assert.ok(ps.includes(p), `${p} in ${JSON.stringify(ps)}`);
+  }
+  assert.ok(!ps.some((p) => /^(rm|git)\b/.test(p)), "commands outside the skill's job are not allowed");
+
+  // Configured commands + everything the detected skills use; deletions always denied.
+  const cmds = adoCommands({ via: "skills", skills: [], commands: ["az *"], detectCommands: true }, dir);
+  assert.ok(cmds.includes("az *") && cmds.includes("pwsh *skills?ado-ps?*") && cmds.includes("jq *"));
+  assert.deepEqual(adoCommands({ via: "skills", skills: ["ado-az"], commands: ["az *"] }, dir).sort(), ["az *", "jq *"]);
+  assert.deepEqual(adoCommands({ via: "skills", skills: [], commands: ["az *"], detectCommands: false }, dir), ["az *"]);
+  const rules = adoShellRules({ via: "skills", commands: cmds });
+  assert.equal(rules["az * delete*"], "deny");
+  assert.equal(rules["Invoke-RestMethod *-Method Delete*"], "deny");
+  assert.deepEqual(adoShellRules({ via: "mcp", commands: cmds }), {});
+
+  // Rendered into the Azure DevOps agents only.
+  const m = install({ dir, target: "v2", model: "gw/luna", opencodeBin: FAKE_OC, verify: false, adoVia: "skills" });
+  assert.ok(m.azureDevOps.commands.includes("pwsh *skills?ado-ps?*"));
+  const forge = read(path.join(dir, ".opencode/agents/forge.md"));
+  assert.match(forge, /action: "shell", resource: "pwsh \*skills\?ado-ps\?\*", effect: "allow"/);
+  assert.match(forge, /action: "shell", resource: "Invoke-RestMethod \*-Method Delete\*", effect: "deny"/);
+  assert.doesNotMatch(read(path.join(dir, ".opencode/agents/forge-builder.md")), /ado-ps|Invoke-RestMethod/);
+  assert.doesNotMatch(read(path.join(dir, ".opencode/agents/forge-verifier.md")), /ado-ps|"az /);
 });
 
 test("oc-forge CLI: render-check and help", () => {
