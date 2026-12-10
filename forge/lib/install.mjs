@@ -509,8 +509,29 @@ function withExcludeBlock(text, lines) {
   return s.trim() ? s.replace(/\n*$/, "\n") : "";
 }
 
+/**
+ * The real, long-form path (Windows 8.3 short names such as RUNNER~1 expanded), for the part that exists already.
+ * git reports long names; a temp dir or a typed path may use short ones, which would make path.relative go wrong.
+ */
+function canonicalPath(p) {
+  const abs = path.resolve(p);
+  let dir = abs;
+  const rest = [];
+  while (!fs.existsSync(dir)) {
+    const up = path.dirname(dir);
+    if (up === dir) return abs;
+    rest.unshift(path.basename(dir));
+    dir = up;
+  }
+  try {
+    return path.join(fs.realpathSync.native(dir), ...rest);
+  } catch {
+    return abs;
+  }
+}
+
 function excludeLines({ top, configRoot, outputs, wholeRoot }) {
-  const rel = path.relative(top, configRoot).split(path.sep).join("/");
+  const rel = path.relative(canonicalPath(top), canonicalPath(configRoot)).split(path.sep).join("/");
   if (wholeRoot) return [`/${rel}/`];
   const lines = [`/${rel}/forge/`];
   for (const o of outputs) lines.push(o.kind === "skills" ? `/${rel}/skills/${o.name}/` : `/${rel}/${o.rel}`);

@@ -33,5 +33,11 @@ for (const extra of [["--dry-run"], []]) {
   console.log(`install ${extra.join(" ")} -> exit ${r.code}\n${(r.stdout + r.stderr).trim().split("\n").slice(-6).join("\n")}`);
   if (r.code !== 0) fail(`install ${extra.join(" ")}`);
 }
+const exclude = fs.readFileSync(path.join(repo, ".git", "info", "exclude"), "utf8");
+console.log("exclude entries:", exclude.split(/\r?\n/).filter((l) => l.startsWith("/")).slice(0, 3));
+if (!/^\/\.opencode\//m.test(exclude) || /\.\.\//.test(exclude)) fail("exclude entries are not repo-relative");
+const st = run("git", ["status", "--porcelain"], { cwd: repo }).stdout;
+console.log("git status:", JSON.stringify(st));
+if (/\.opencode/.test(st)) fail(".opencode shows up in git status");
 const doc = run(process.execPath, [cli, "doctor", "--dir", repo], { timeout: 300_000 });
 console.log(`doctor -> exit ${doc.code}\n${(doc.stdout + doc.stderr).trim()}`);
