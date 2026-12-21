@@ -193,3 +193,77 @@ test("ancestorMap is transitive", () => {
   ]);
   assert.deepEqual([...m.get("C")].sort(), ["A", "B"]);
 });
+
+// ── Lean plans: contracts defined once, a budget on instruction text ─────────
+function withContracts() {
+  const p = samplePlan();
+  p.tasks.push({
+    id: "T3", title: "Use sum in a CLI", objective: "Create src/cli.js printing sum of two argv numbers.", kind: "code",
+    files: { create: ["src/cli.js"], modify: [], read: [] }, dependsOn: ["T2"],
+    instructions: ["Create src/cli.js that prints the sum of process.argv[2] and process.argv[3]."],
+    acceptance: [{ id: "T3-AC1", description: "src/cli.js prints 5 for the inputs 2 and 3", check: { type: "command", run: "node src/cli.js 2 3", expectOutput: "5" } }],
+  });
+  p.contracts = [{ id: "C1", name: "sum", owner: "T1", definition: "export function sum(a: number, b: number): number in src/sum.js" }];
+  p.tasks[1].uses = ["C1"];
+  p.tasks[2].uses = ["C1"];
+  return p;
+}
+
+test("a plan without contracts is still valid", () => {
+  const r = validatePlan(samplePlan(), C);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.plan.contracts, []);
+  assert.deepEqual(r.plan.tasks[0].uses, []);
+});
+
+test("contracts used by tasks that depend on their owner, directly or through others, are valid", () => {
+  assert.deepEqual(validatePlan(withContracts(), C).errors, []);
+});
+
+test("a contract's owner must be a task", () => {
+  const p = withContracts();
+  p.contracts[0].owner = "T9";
+  hasError(p, /contracts\[0\] \(C1\)\.owner: no task T9/);
+});
+
+test("a contract definition has a size limit", () => {
+  const p = withContracts();
+  p.contracts[0].definition = "x".repeat(812);
+  hasError(p, /contracts\[0\] \(C1\)\.definition: 812 chars; the limit is 600/);
+});
+
+test("a plan has a contract limit", () => {
+  const p = withContracts();
+  p.contracts = Array.from({ length: 61 }, (_, i) => ({ id: `C${i + 1}`, name: `n${i}`, owner: "T1", definition: "d" }));
+  hasError(p, /contracts: 61 contracts; the limit is 60/);
+});
+
+test("a task can only use a contract that exists", () => {
+  const p = withContracts();
+  p.tasks[1].uses = ["C9"];
+  hasError(p, /tasks\[1\] \(T2\)\.uses\[0\]: no contract C9/);
+});
+
+test("a task using a contract must depend on its owner", () => {
+  const p = withContracts();
+  p.tasks[2].dependsOn = [];
+  hasError(p, /tasks\[2\] \(T3\)\.uses\[0\]: T3 uses C1 from T1 but does not depend on T1/);
+});
+
+test("contract ids may not clash with task ids", () => {
+  const p = withContracts();
+  p.contracts[0].id = "T2";
+  hasError(p, /contracts\[0\] \(T2\)/);
+});
+
+test("instruction text has a budget per task", () => {
+  const p = samplePlan();
+  p.tasks[0].instructions = ["a".repeat(700), "b".repeat(750)];
+  hasError(p, /tasks\[0\] \(T1\)\.instructions: 1450 chars; the limit is 1200 — put shared names and signatures in contracts and leave the details to the builder/);
+});
+
+test("the instruction budget skips finished tasks, so amending an older plan still works", () => {
+  const p = samplePlan();
+  p.tasks[0].instructions = ["a".repeat(1500)];
+  assert.deepEqual(errorsOf(p, { settled: new Set(["T1"]) }), []);
+});

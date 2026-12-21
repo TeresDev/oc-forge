@@ -33,9 +33,11 @@ export function normalizePlan(plan) {
   p.context.conventions = Array.isArray(p.context.conventions) ? p.context.conventions : [];
   p.acceptance = Array.isArray(p.acceptance) ? p.acceptance : [];
   p.tasks = Array.isArray(p.tasks) ? p.tasks : [];
+  p.contracts = Array.isArray(p.contracts) ? p.contracts : [];
   for (const t of p.tasks) {
     if (!isPlainObject(t)) continue;
     t.kind ??= "code";
+    t.uses = Array.isArray(t.uses) ? t.uses : [];
     t.files = isPlainObject(t.files) ? t.files : {};
     for (const k of ["create", "modify", "read", "generated"]) t.files[k] = Array.isArray(t.files[k]) ? t.files[k] : [];
     t.dependsOn = Array.isArray(t.dependsOn) ? t.dependsOn : [];
@@ -55,6 +57,38 @@ function normalizeCriterion(c) {
     c.check.method ??= "GET";
     c.check.expectStatus ??= 200;
   }
+}
+
+/**
+ * Contracts: the names, signatures, constants and formats tasks share, defined once and
+ * owned by the task that creates them. A task that `uses` one must run after its owner.
+ */
+function validateContracts(plan, taskIds, ancestors, limits, err) {
+  if (plan.contracts.length > limits.maxContracts) {
+    err("contracts", `${plan.contracts.length} contracts; the limit is ${limits.maxContracts}.`);
+  }
+  const byId = new Map();
+  plan.contracts.forEach((c, i) => {
+    const label = `contracts[${i}]${isPlainObject(c) && typeof c.id === "string" ? ` (${c.id})` : ""}`;
+    if (!isPlainObject(c)) return err(label, "Each contract must be an object: { id, name, owner, definition }.");
+    if (typeof c.id !== "string" || !ID_RE.test(c.id)) err(label, "`id` must start with a letter and use only letters, digits, `_`, `.`, `-` (max 24 chars), e.g. \"C1\".");
+    else if (byId.has(c.id) || taskIds.has(c.id)) err(label, `Duplicate id "${c.id}": contract ids must differ from each other and from task ids.`);
+    else byId.set(c.id, c);
+    if (!nonEmptyString(c.name) || c.name.length > 120) err(`${label}.name`, "`name` is required (at most 120 chars).");
+    if (!nonEmptyString(c.owner) || !taskIds.has(c.owner)) err(`${label}.owner`, `no task ${c.owner ?? "(missing)"}`);
+    if (!nonEmptyString(c.definition)) err(`${label}.definition`, "`definition` is required: the exact signature, shape or value tasks rely on.");
+    else if (c.definition.length > limits.maxContractChars) err(`${label}.definition`, `${c.definition.length} chars; the limit is ${limits.maxContractChars}`);
+  });
+  plan.tasks.forEach((t, i) => {
+    if (!isPlainObject(t)) return;
+    const label = `tasks[${i}] (${t.id})`;
+    t.uses.forEach((id, j) => {
+      const c = byId.get(id);
+      if (!c) return err(`${label}.uses[${j}]`, `no contract ${id}`);
+      if (!ancestors || c.owner === t.id || !taskIds.has(c.owner)) return;
+      if (!ancestors.get(t.id)?.has(c.owner)) err(`${label}.uses[${j}]`, `${t.id} uses ${id} from ${c.owner} but does not depend on ${c.owner}`);
+    });
+  });
 }
 
 /** Tasks that write a file (create or modify). */
@@ -156,6 +190,11 @@ export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null,
     t.instructions.forEach((s, j) => {
       if (!nonEmptyString(s)) err(`${label}.instructions[${j}]`, "Instructions must be non-empty strings.");
     });
+    const instructionChars = t.instructions.reduce((n, s) => n + (typeof s === "string" ? s.length : 0), 0);
+    // Finished tasks of an accepted plan are history: an amendment must not fail on them.
+    if (limits.maxInstructionChars && instructionChars > limits.maxInstructionChars && !settled.has(t.id)) {
+      err(`${label}.instructions`, `${instructionChars} chars; the limit is ${limits.maxInstructionChars} — put shared names and signatures in contracts and leave the details to the builder.`);
+    }
 
     if (t.acceptance.length === 0) {
       err(label, "Add `acceptance` criteria — the task cannot be verified without them.");
@@ -178,6 +217,8 @@ export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null,
   });
   const cycle = findCycle(plan.tasks.filter(isPlainObject));
   if (cycle) err("tasks", `Dependency cycle: ${cycle.join(" -> ")}.`);
+
+  validateContracts(plan, ids, cycle ? null : ancestorMap(plan.tasks.filter(isPlainObject)), limits, err);
 
   // Two tasks writing the same file must be ordered, otherwise parallel builders collide and
   // the scope check cannot attribute the change.

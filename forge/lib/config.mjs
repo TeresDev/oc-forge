@@ -30,6 +30,10 @@ export const DEFAULTS = Object.freeze({
     // answers (unattended runs): the planner decides, open critic issues are accepted and blocked tasks stay blocked.
     askUser: true,
     maxInstructionsPerTask: 8,
+    // Lean plans: shared names/signatures live in `contracts`, defined once; instructions say what, not every line.
+    maxInstructionChars: 1200,
+    maxContractChars: 600,
+    maxContracts: 60,
     maxObjectiveLength: 200,
     maxCriteriaPerTask: 6,
     requireMachineCheck: true,
