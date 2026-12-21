@@ -174,3 +174,27 @@ test("usage is saved on run finish, works after the run ended, and a failed coll
   assert.equal(r.ok, false);
   assert.equal(JSON.parse(fs.readFileSync(usageFile, "utf8")).byAgent["forge-planner"].cost, 0.12);
 });
+
+test("OpenCode 2.x: sessions are listed and exported with `session … --standalone`", () => {
+  const dir = tmpDir();
+  const root = tmpDir();
+  const now = Date.now();
+  fs.writeFileSync(path.join(dir, "sessions.json"), JSON.stringify([{ id: "ses_v2", directory: root, time: { created: now, updated: now } }]));
+  fs.writeFileSync(path.join(dir, "ses_v2.json"), JSON.stringify({ messages: [msg("forge-planner", 7, 3, 0.07)] }));
+  // A 2.x fake: --version 2.6.6; only `session list|export … --standalone` work (top-level `export` is gone).
+  const bin = path.join(dir, "fake-oc2.mjs");
+  fs.writeFileSync(bin, `#!/usr/bin/env node
+import fs from "node:fs";
+const d = process.env.FAKE_OC_DIR;
+const a = process.argv.slice(2);
+if (a[0] === "--version") { process.stdout.write("2.6.6\\n"); process.exit(0); }
+if (a[0] !== "session" || !a.includes("--standalone")) { process.stderr.write("Unrecognized"); process.exit(1); }
+if (a[1] === "list") { process.stdout.write(fs.readFileSync(d + "/sessions.json", "utf8")); process.exit(0); }
+if (a[1] === "export") { process.stdout.write(fs.readFileSync(d + "/" + a[2] + ".json", "utf8")); process.exit(0); }
+process.exit(2);
+`);
+  fs.chmodSync(bin, 0o755);
+  const r = collectRunUsage({ root, since: new Date(now - 60_000).toISOString(), until: new Date(now + 60_000).toISOString(), opencode: bin, env: { FAKE_OC_DIR: dir } });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(r.usage.byAgent["forge-planner"].cost, 0.07);
+});

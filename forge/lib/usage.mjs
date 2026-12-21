@@ -60,7 +60,13 @@ export function collectRunUsage({ root, since, until, opencode = process.env.FOR
   const run = (args, opts = {}) =>
     spawnSync(opencode, args, { cwd: root, env: { ...process.env, ...env }, encoding: "utf8", timeout: Math.max(1000, deadline - Date.now()), ...opts });
   try {
-    const list = run(["session", "list", "--format", "json"]);
+    // OpenCode 2.x moved export under `session` and talks to a shared background service unless --standalone;
+    // a private server reads this machine's sessions directly. 1.x keeps the old commands.
+    const version = run(["--version"]);
+    const major = version.status === 0 ? Number(/(\d+)\./.exec(String(version.stdout))?.[1] ?? 1) : 1;
+    const listArgs = major >= 2 ? ["session", "list", "--format", "json", "--standalone"] : ["session", "list", "--format", "json"];
+    const exportArgs = (id) => (major >= 2 ? ["session", "export", id, "--standalone"] : ["export", id]);
+    const list = run(listArgs);
     if (list.error || list.status !== 0) {
       const why = list.error?.message ?? ((list.stderr || "").trim() || "exit " + list.status);
       return { ok: false, reason: `opencode session list failed: ${why}` };
@@ -95,7 +101,7 @@ export function collectRunUsage({ root, since, until, opencode = process.env.FOR
         const fd = fs.openSync(file, "w");
         let exported;
         try {
-          exported = run(["export", id], { stdio: ["ignore", fd, "ignore"], encoding: undefined });
+          exported = run(exportArgs(id), { stdio: ["ignore", fd, "ignore"], encoding: undefined });
         } finally {
           fs.closeSync(fd);
         }

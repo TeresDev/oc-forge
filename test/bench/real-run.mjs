@@ -102,11 +102,17 @@ if (!args.ask) {
   fs.writeFileSync(f, JSON.stringify(c, null, 2));
 }
 
+// OpenCode 2.x: `run` has no --dir/--command (it runs in cwd; the forge agent takes the idea directly), and the CLI
+// uses a shared background service unless --standalone, which would ignore this run's private config dirs.
+const versionOut = spawnSync(BIN, ["--version"], { cwd: work, env, encoding: "utf8" });
+const V2 = Number(/(\d+)\./.exec(String(versionOut.stdout))?.[1] ?? 1) >= 2;
+
 // ---- run /forge
 console.log(`[${LABEL}] running /forge with ${MODEL} (planner ${PLANNER}) in ${work}`);
 const t0 = Date.now();
 const result = await new Promise((resolve) => {
-  const child = spawn(BIN, ["run", "--dir", work, "--command", "forge", "--format", "json", IDEA], { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
+  const runArgs = V2 ? ["run", "--standalone", "--agent", "forge", "--format", "json", IDEA] : ["run", "--dir", work, "--command", "forge", "--format", "json", IDEA];
+  const child = spawn(BIN, runArgs, { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   let err = "";
   child.stdout.on("data", (d) => (out += d));
@@ -123,7 +129,7 @@ fs.writeFileSync(path.join(OUT, "opencode-stderr.txt"), result.err);
 
 // ---- model calls and tokens across every session (orchestrator + all subagents), from OpenCode's own storage
 const calls = { total: 0, byAgent: {}, costByAgent: {}, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: 0 };
-const exp = spawnSync(BIN, ["session", "list", "--format", "json"], { cwd: work, env, encoding: "utf8" });
+const exp = spawnSync(BIN, ["session", "list", "--format", "json", ...(V2 ? ["--standalone"] : [])], { cwd: work, env, encoding: "utf8" });
 let sessions = [];
 try {
   sessions = JSON.parse(exp.stdout);
@@ -140,7 +146,7 @@ while (queue.length) {
   // Export to a file: OpenCode truncates large exports written to a pipe.
   const tmp = path.join(OUT, `export-${id}.json`);
   const fd = fs.openSync(tmp, "w");
-  spawnSync(BIN, ["export", id], { cwd: work, env, stdio: ["ignore", fd, "ignore"] });
+  spawnSync(BIN, V2 ? ["session", "export", id, "--standalone"] : ["export", id], { cwd: work, env, stdio: ["ignore", fd, "ignore"] });
   fs.closeSync(fd);
   const text = fs.readFileSync(tmp, "utf8");
   fs.rmSync(tmp, { force: true });
