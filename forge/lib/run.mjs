@@ -730,7 +730,15 @@ export function renderBrief({ root, runId, plan, task, ts, cfg }) {
     .filter((h) => h.attempt < ts.attempts && h.failures?.length)
     .map((h) => `### Attempt ${h.attempt}\n${h.failures.map((f) => "```\n" + f + "\n```").join("\n")}`)
     .join("\n\n");
-  const conventions = plan.context.conventions.length ? plan.context.conventions.map((c) => `- ${c}`).join("\n") : "- Follow the style of the surrounding code.";
+  const conventionLines = [...(plan.context.stack ? [`Stack: ${plan.context.stack}`] : []), ...plan.context.conventions];
+  const conventions = conventionLines.length ? conventionLines.map((c) => `- ${c}`).join("\n") : "- Follow the style of the surrounding code.";
+  const contracts = plan.contracts ?? [];
+  const contractLine = (c) => `- **${c.id} ${c.name}**: ${c.definition}`;
+  const owned = contracts.filter((c) => c.owner === task.id);
+  const used = contracts.filter((c) => (task.uses ?? []).includes(c.id) && c.owner !== task.id);
+  const contractSections =
+    (owned.length ? `\n## Contracts you must provide\nOther tasks rely on these exactly as written.\n${owned.map(contractLine).join("\n")}\n` : "") +
+    (used.length ? `\n## Contracts you can rely on\nEarlier tasks provide these; use them exactly as written and do not change them.\n${used.map(contractLine).join("\n")}\n` : "");
   const commands = Object.entries(plan.context.commands)
     .filter(([, v]) => v)
     .map(([k, v]) => `- ${k}: \`${v}\``)
@@ -742,7 +750,7 @@ Run \`${runId}\` · attempt ${ts.attempts} of ${cfg.run.maxAttempts} · kind: ${
 
 ## Your one job
 ${task.objective}
-
+${plan.goal ? `\n## Why\n${plan.goal}\n` : ""}${contractSections}
 ## Files you may change — and nothing else
 Create:
 ${list(task.files.create)}

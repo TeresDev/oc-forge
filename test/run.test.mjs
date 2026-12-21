@@ -303,3 +303,40 @@ test("large plans can be written in batches with plan append", () => {
   assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
   assert.match(forge(dir, ["plan", "append", runId], JSON.stringify([{ id: "T9" }])).stderr, /already accepted/);
 });
+
+test("lean plans: the brief carries the goal, stack and the task's own contracts only", async () => {
+  const dir = makeRepo();
+  const plan = samplePlan();
+  plan.contracts = [
+    { id: "C1", name: "sum", owner: "T1", definition: "export function sum(a: number, b: number): number in src/sum.js" },
+    { id: "C2", name: "unrelated", owner: "T1", definition: "UNRELATED_CONTRACT_TEXT" },
+  ];
+  plan.tasks[1].uses = ["C1"];
+  const { runId } = newRunWithPlan(dir, plan);
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+
+  const t1 = forge(dir, ["task", "start", runId, "T1", "--json"]);
+  const brief1 = fs.readFileSync(path.join(dir, t1.json.briefPath), "utf8");
+  assert.match(brief1, /## Why\nProvide a sum helper with tests/);
+  assert.match(brief1, /## Contracts you must provide\n[^\n]*\n- \*\*C1 sum\*\*: export function sum\(a: number, b: number\): number in src\/sum\.js/);
+  assert.doesNotMatch(brief1, /Contracts you can rely on/);
+  assert.match(brief1, /- Stack: node/);
+
+  const { normalizePlan } = await import("../forge/lib/plan.mjs");
+  const { renderBrief } = await import("../forge/lib/run.mjs");
+  const { cfg } = await import("./helpers.mjs");
+  const p = normalizePlan(plan);
+  const brief2 = renderBrief({ root: dir, runId, plan: p, task: p.tasks[1], ts: { attempts: 1, history: [] }, cfg: cfg() });
+  assert.match(brief2, /## Contracts you can rely on\n[^\n]*\n- \*\*C1 sum\*\*/);
+  assert.doesNotMatch(brief2, /Contracts you must provide/);
+  assert.doesNotMatch(brief2, /UNRELATED_CONTRACT_TEXT/);
+});
+
+test("a plan without contracts gets no contract headings in its briefs", () => {
+  const dir = makeRepo();
+  const { runId } = newRunWithPlan(dir);
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+  const t1 = forge(dir, ["task", "start", runId, "T1", "--json"]);
+  const brief = fs.readFileSync(path.join(dir, t1.json.briefPath), "utf8");
+  assert.doesNotMatch(brief, /Contracts you/);
+});
