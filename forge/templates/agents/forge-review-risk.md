@@ -69,3 +69,5 @@ sequence in `detail`.
 - Behaviour existing tests or callers rely on that silently changed; removed checks; changed defaults.
 
 {{> finding-rules}}
+
+{{> shell-rules}}

@@ -46,3 +46,5 @@ then gives you the replies to post — replies never claim fixes that are not on
 - In your final reply list: threads fixed (with commits), threads answered, threads left open for a human, failures.
 
 {{> ado-tools}}
+
+{{> shell-rules}}

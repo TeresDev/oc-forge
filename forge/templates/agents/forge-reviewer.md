@@ -32,3 +32,5 @@ Run everything from the root of a local clone of the PR's repository. If the req
 ask for the PR id — that is the only question you may ask. Do not stop for confirmation otherwise.
 
 {{> review-procedure}}
+
+{{> shell-rules}}

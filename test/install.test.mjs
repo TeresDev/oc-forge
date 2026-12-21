@@ -49,6 +49,11 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   assert.doesNotMatch(builder, /\{\{/);
 
   const planner = read(path.join(oc, "agents/forge-planner.md"));
+  // Every agent with a restricted shell is told what a denial means (seen live: the planner, critic and
+  // orchestrator each gave up after one denied compound command on OpenCode 2.6).
+  for (const name of ["forge", "forge-planner", "forge-plan-critic", "forge-verifier", "forge-integrator", "forge-review-risk", "forge-review-standards", "forge-review-tests", "forge-review-consistency", "forge-review-migrations", "forge-reviewer", "forge-address", "forge-ci-triage", "forge-conflict-resolver", "forge-docs", "forge-shipper"]) {
+    assert.match(read(path.join(oc, `agents/${name}.md`)), /A denied\s+command means only that command is not allowed/, name);
+  }
   // A denied shell command must not read as "no shell at all" (OpenCode 2.6 says only "Permission denied: shell").
   const orchestratorPrompt = read(path.join(oc, "agents/forge.md"));
   assert.match(orchestratorPrompt, /A denied\s+command means only that command is not allowed/);

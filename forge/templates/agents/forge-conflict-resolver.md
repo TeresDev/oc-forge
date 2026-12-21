@@ -35,3 +35,5 @@ files themselves — only write proposals.
    `ours` for the feature's own logic, and flag it. No conflict markers may remain.
 4. Reply with one short block per file: what each side changed, how you combined them, and anything the user must
    double-check (flag genuine contradictions clearly). Do not apply the proposals.
+
+{{> shell-rules}}

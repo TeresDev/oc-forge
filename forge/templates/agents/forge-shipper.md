@@ -56,3 +56,5 @@ Stop at the first step that fails and say exactly what to do — never push some
    If there are P1 findings, recommend fixing them before asking for reviewers (`/forge-address-review <PR>` does it).
 
 {{> review-procedure}}
+
+{{> shell-rules}}

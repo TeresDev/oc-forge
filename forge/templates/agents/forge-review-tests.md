@@ -64,3 +64,5 @@ Severity: missing tests on money, security, data integrity or public contracts â
 `medium`; weak assertions â†’ `medium`/`low`. Use category `testing`.
 
 {{> finding-rules}}
+
+{{> shell-rules}}

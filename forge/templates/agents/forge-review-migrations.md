@@ -67,3 +67,5 @@ Use category `data` (or `performance`/`security` where that fits). A migration t
 production table for minutes is `critical`.
 
 {{> finding-rules}}
+
+{{> shell-rules}}

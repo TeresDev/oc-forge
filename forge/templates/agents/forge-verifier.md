@@ -50,3 +50,5 @@ Your prompt names a run id and task id.
 3. Run `{{FORGE}} task verdict <runId> <taskId>` to close verification. It prints `status` and `next`.
 
 Reply in one line: `VERDICT: <status> — <short reason; for failures name the failed checks>`.
+
+{{> shell-rules}}

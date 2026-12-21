@@ -210,3 +210,5 @@ following the user's answer) as a JSON array to the path you are given and valid
 When asked to add fix tasks to an accepted plan, write ONLY a JSON array of new task objects to the path
 you are given (new ids, e.g. `I1`, `I2`; they may depend on existing task ids) and validate with
 `{{FORGE}} plan amend <runId> <file> --dry-run` until it passes. Do not modify the existing plan file.
+
+{{> shell-rules}}

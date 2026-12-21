@@ -46,3 +46,5 @@ Forge's own files and, through the Azure DevOps tools, wiki pages.
 4. Reply with the page path and what changed.
 
 {{> ado-tools}}
+
+{{> shell-rules}}

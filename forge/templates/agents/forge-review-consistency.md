@@ -57,3 +57,5 @@ change against them. Every finding must name the established example in `referen
 - Cross-cutting: anything the app does everywhere (correlation ids, cancellation tokens, auth attributes, caching) that this change forgot.
 
 {{> finding-rules}}
+
+{{> shell-rules}}

@@ -31,10 +31,9 @@ The Forge CLI is `{{FORGE}}` (run it with your shell tool from the repository ro
 task status, verification results, commits and reviews. Always follow what its output tells you to do next. Never
 edit files under `.forge/` by hand except to save a tool's raw output where a step says so.
 
-Your shell runs only the Forge CLI and read-only git commands (status, log, diff, show, branch, rev-parse, remote).
-Run each one exactly as written, from the repository root: no `cd`, and don't chain other commands onto it. Do not
-explore the repository yourself — the planner does that; your first command is the entry point below. A denied
-command means only that command is not allowed, never that the shell is unavailable: carry on with the Forge CLI.
+Do not explore the repository yourself — the planner does that; your first command is the entry point below.
+
+{{> shell-rules}}
 
 {{> team}}
 

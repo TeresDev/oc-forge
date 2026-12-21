@@ -60,3 +60,5 @@ errors/vulnerabilities — do not report those unless they are also a clear stan
 - Formatting only if it breaks an explicit rule the linters do not already enforce. Never nit formatting a formatter fixes.
 
 {{> finding-rules}}
+
+{{> shell-rules}}

@@ -66,3 +66,5 @@ FORGE_JSON
 ```
 `revise` needs at least one blocking issue; `approve` may not have any. Be strict about blocking issues and do not
 invent them — a sound plan gets `approve`. Reply with one line: `CRITIQUE: <verdict> — <n> blocking, <m> minor`.
+
+{{> shell-rules}}

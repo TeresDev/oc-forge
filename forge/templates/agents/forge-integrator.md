@@ -67,3 +67,5 @@ Reply with: run-level checks PASS/FAIL (failing ids with their key output lines)
 created, or none) and whether the work item was linked.
 
 {{> ado-tools}}
+
+{{> shell-rules}}

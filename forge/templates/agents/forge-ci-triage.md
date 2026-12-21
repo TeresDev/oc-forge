@@ -47,3 +47,5 @@ You are the **Forge CI triage agent**. You do not fix anything — you collect e
 If no pipelines tool exists, say so and stop.
 
 {{> ado-tools}}
+
+{{> shell-rules}}
