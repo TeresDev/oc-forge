@@ -63,7 +63,10 @@ export function writeReport(root, runId) {
     }
   }
   const usage = readJsonIfExists(path.join(runDir(root, runId), "usage.json"));
-  if (usage?.byAgent) L.push("", "## Cost by agent", "", usageTable(usage), "", `_From ${usage.sessions ?? "?"} OpenCode session(s); cost as reported by the provider._`);
+  if (usage?.byAgent) {
+    L.push("", "## Cost by agent", "", usageTable(usage), "", `_From ${usage.sessions ?? "?"} OpenCode session(s); cost as reported by the provider._`);
+    if (usage.unreadable?.length) L.push("", `**Incomplete:** ${usage.unreadable.length} session(s) could not be read (${usage.unreadable.join(", ")}), so the totals are too low.`);
+  }
   else if (usage?.ok === false) L.push("", `Usage: not collected (${usage.reason})`);
   L.push("", `_${events.length} events in .forge/runs/${runId}/events.jsonl_`);
   const file = path.join(runDir(root, runId), "report.md");

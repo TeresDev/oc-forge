@@ -257,11 +257,17 @@ function agentNames(templatesDir) {
 }
 
 /** Check per-agent model overrides against the installed agent names, then resolve each like any model spec. */
-function resolveAgentModels(agents, templatesDir, opts) {
+function resolveAgentModels(agents, templatesDir, opts, { strict = new Set(), warnings = [] } = {}) {
   const names = agentNames(templatesDir);
   const out = {};
   for (const [name, spec] of Object.entries(agents ?? {})) {
-    if (!names.includes(name)) throw new ForgeError(`Unknown agent "${name}". Forge's agents: ${names.join(", ")}.`);
+    if (!names.includes(name)) {
+      // A name typed now is a mistake; one saved earlier may belong to an agent a newer Forge renamed or retired —
+      // skip it with a warning rather than block the upgrade.
+      if (strict.has(name)) throw new ForgeError(`Unknown agent "${name}". Forge's agents: ${names.join(", ")}.`);
+      warnings.push(`models.agents["${name}"] ignored: Forge has no agent of that name any more.`);
+      continue;
+    }
     out[name] = resolveModel(spec, opts);
   }
   return out;
@@ -859,6 +865,7 @@ function installOnce(opts) {
   const restoredFrom = !fs.existsSync(cfgFile) && fs.existsSync(settingsBackupFile(configRoot)) ? settingsBackupFile(configRoot) : null;
   const userCfg = readJsonIfExists(restoredFrom ?? cfgFile, {});
   const models = deepMerge({ ...DEFAULTS.models }, userCfg.models ?? {});
+  const modelWarnings = [];
   if (opts.model) models.default = opts.model;
   if (opts.planner) models.planner = opts.planner;
   if (opts.main) models.main = opts.main;
@@ -866,7 +873,7 @@ function installOnce(opts) {
     main: resolveModel(models.main, { listing: opts.listing, cwd: projectDir }),
     default: resolveModel(models.default, { listing: opts.listing, cwd: projectDir }),
     planner: resolveModel(models.planner, { listing: opts.listing, cwd: projectDir }),
-    agents: resolveAgentModels(models.agents, path.join(source, "templates"), { listing: opts.listing, cwd: projectDir }),
+    agents: resolveAgentModels(models.agents, path.join(source, "templates"), { listing: opts.listing, cwd: projectDir }, { warnings: modelWarnings }),
   };
   if (opts.adoVia || opts.adoSkills) {
     if (opts.adoVia && !["mcp", "skills"].includes(opts.adoVia)) throw new ForgeError("--ado must be mcp or skills.");
@@ -898,6 +905,7 @@ function installOnce(opts) {
     exclude,
     checked: before ? "opencode" : verify ? "opencode-not-found" : "skipped",
     settingsRestoredFrom: restoredFrom,
+    ...(modelWarnings.length ? { warnings: modelWarnings } : {}),
     azureDevOps: ado.via === "skills" ? { via: "skills", skills: ado.skills?.length ? ado.skills : findAdoSkills(projectDir).map((k) => k.name), commands: adoCommands(ado, projectDir) } : { via: ado.via },
   };
   if (plan.clashes.length && !opts.dryRun) {
@@ -1004,7 +1012,7 @@ export function reconfigureModels({ home = FORGE_HOME, model, planner, main, age
     main: resolveModel(models.main, { listing, cwd }),
     default: resolveModel(models.default, { listing, cwd }),
     planner: resolveModel(models.planner, { listing, cwd }),
-    agents: resolveAgentModels(models.agents, path.join(home, "templates"), { listing, cwd }),
+    agents: resolveAgentModels(models.agents, path.join(home, "templates"), { listing, cwd }, { strict: new Set(Object.keys(agents ?? {})) }),
   };
   const outputs = buildOutputs({ templatesDir: path.join(home, "templates"), target: manifest.target, configRoot: manifest.configRoot, scope: manifest.scope, projectDir: manifest.projectDir, models: resolved, ado });
   for (const o of outputs) {

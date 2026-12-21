@@ -389,3 +389,40 @@ test("plan patch is refused once the plan is accepted", () => {
   assert.notEqual(r.code, 0);
   assert.match(r.stderr + r.stdout, /plan patch works while planning; use plan amend or plan revise after the plan is accepted/);
 });
+
+test("an accepted plan with an old over-budget pending task can still be amended (the budget checks only new tasks)", () => {
+  const dir = makeRepo();
+  const plan = samplePlan();
+  const { runId, planPath } = newRunWithPlan(dir, plan);
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+  // Simulate a plan accepted before the budget existed: T2 is pending with long instructions.
+  const file = path.join(dir, planPath);
+  const accepted = JSON.parse(fs.readFileSync(file, "utf8"));
+  accepted.tasks[1].instructions = ["b".repeat(1500)];
+  fs.writeFileSync(file, JSON.stringify(accepted));
+  const ok = [{ id: "I1", title: "Doc", objective: "Add a JSDoc comment to sum.", files: { create: [], modify: ["src/sum.js"], read: [] }, dependsOn: ["T1"],
+    instructions: ["Add a JSDoc comment above sum."], acceptance: [{ id: "I1-AC1", description: "sum has a JSDoc comment above it", check: { type: "file_contains", path: "src/sum.js", pattern: "/\\*\\*" } }] }];
+  fs.writeFileSync(path.join(dir, "amend.json"), JSON.stringify(ok));
+  const r = forge(dir, ["plan", "amend", runId, "amend.json", "--dry-run"]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const long = [{ ...ok[0], id: "I2", instructions: ["c".repeat(1300)], acceptance: [{ ...ok[0].acceptance[0], id: "I2-AC1" }] }];
+  fs.writeFileSync(path.join(dir, "amend2.json"), JSON.stringify(long));
+  const bad = forge(dir, ["plan", "amend", runId, "amend2.json", "--dry-run"]);
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.stdout + bad.stderr, /I2\)\.instructions: 1300 chars/);
+});
+
+test("plan patch keeps ids intact and rejects lists or unknown keys", () => {
+  const dir = makeRepo();
+  const { runId, planPath } = newRunWithPlan(dir);
+  const r1 = forge(dir, ["plan", "patch", runId], JSON.stringify({ tasks: { T5: { id: "T1", title: "x" } } }));
+  assert.equal(r1.code, 1);
+  const ids = JSON.parse(fs.readFileSync(path.join(dir, planPath), "utf8")).tasks.map((t) => t.id);
+  assert.deepEqual(ids, ["T1", "T2", "T5"], "the key is the id; a conflicting id field is ignored");
+  const r2 = forge(dir, ["plan", "patch", runId], JSON.stringify({ tasks: [{ id: "T9" }] }));
+  assert.notEqual(r2.code, 0);
+  assert.match(r2.stderr, /"tasks" must be an object keyed by task id/);
+  const r3 = forge(dir, ["plan", "patch", runId], JSON.stringify({ goal: "x" }));
+  assert.notEqual(r3.code, 0);
+  assert.match(r3.stderr, /only "tasks" and "contracts"/);
+});

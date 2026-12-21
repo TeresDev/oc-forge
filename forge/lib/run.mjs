@@ -152,6 +152,13 @@ export function patchPlan(root, runId, patch, cfg, { dryRun = false } = {}) {
   const state = loadState(root, runId);
   if (state.status !== "planning") throw new ForgeError("plan patch works while planning; use plan amend or plan revise after the plan is accepted.");
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new ForgeError("Expected a JSON object: { \"tasks\": { \"T3\": {...} | null }, \"contracts\": { \"C1\": {...} | null } }.");
+  const extra = Object.keys(patch).filter((k) => k !== "tasks" && k !== "contracts");
+  if (extra.length) throw new ForgeError(`plan patch changes only "tasks" and "contracts" (got ${extra.join(", ")}); edit other fields in the plan file.`);
+  for (const k of ["tasks", "contracts"]) {
+    if (patch[k] !== undefined && (typeof patch[k] !== "object" || patch[k] === null || Array.isArray(patch[k]))) {
+      throw new ForgeError(`"${k}" must be an object keyed by ${k === "tasks" ? "task" : "contract"} id, e.g. {"T3": {...}} — not a list.`);
+    }
+  }
   const file = planPath(root, runId);
   if (!fs.existsSync(file)) throw new ForgeError(`Write ${path.relative(root, file)} first, then patch it.`);
   const plan = readJson(file);
@@ -163,7 +170,7 @@ export function patchPlan(root, runId, patch, cfg, { dryRun = false } = {}) {
         if (at < 0) throw new ForgeError(`No ${kind} ${id} to remove.`);
         items.splice(at, 1);
       } else if (fields && typeof fields === "object" && !Array.isArray(fields)) {
-        if (at < 0) items.push({ id, ...fields });
+        if (at < 0) items.push({ ...fields, id });
         else items[at] = { ...items[at], ...fields, id };
       } else {
         throw new ForgeError(`${kind} ${id}: give an object of fields to set, or null to remove it.`);
@@ -261,7 +268,7 @@ export function amendPlan(root, runId, rawTasks, cfg, { dryRun = false } = {}) {
   const settled = new Set(Object.entries(state.tasks).filter(([, t]) => t.status === "done").map(([id]) => id));
   const merged = { ...plan, tasks: [...plan.tasks, ...added] };
   const limits = { ...cfg, plan: { ...cfg.plan, maxTasks: cfg.plan.maxTasks + 10 } };
-  const result = validatePlan(merged, limits, { settled, ...runValidationContext(root, runId) });
+  const result = validatePlan(merged, limits, { settled, budgetFor: new Set(added.map((t) => t?.id)), ...runValidationContext(root, runId) });
   if (result.errors.length) throw new ForgeError(formatValidation(result));
   if (dryRun) return { valid: true, added: added.map((t) => t.id), warnings: result.warnings };
   savePlan(root, runId, result.plan);
@@ -298,7 +305,7 @@ export function revisePlanTasks(root, runId, rawTasks, cfg, { dryRun = false } =
   const merged = { ...plan, tasks: [...plan.tasks.map((t) => byId.get(t.id) ?? t), ...added] };
   const settled = new Set(Object.entries(state.tasks).filter(([, t]) => t.status === "done").map(([id]) => id));
   const limits = { ...cfg, plan: { ...cfg.plan, maxTasks: cfg.plan.maxTasks + 10 } };
-  const result = validatePlan(merged, limits, { settled, ...runValidationContext(root, runId) });
+  const result = validatePlan(merged, limits, { settled, budgetFor: new Set(changed.map((t) => t.id)), ...runValidationContext(root, runId) });
   if (result.errors.length) throw new ForgeError(formatValidation(result));
   const ids = changed.map((t) => t.id);
   if (dryRun) return { valid: true, revised: ids, warnings: result.warnings };

@@ -56,6 +56,7 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   assert.doesNotMatch(planner, /Put contracts in both places/);
   assert.doesNotMatch(planner, /\n\s+file is a good task; "the whole feature" is not\.\n/);
   assert.match(read(path.join(oc, "agents/forge-plan-critic.md")), /a contract it uses/);
+  assert.doesNotMatch(read(path.join(oc, "agents/forge-plan-critic.md")), /or a design decision left to the builder/);
   assert.doesNotMatch(planner, /\nmodel:/, "inherit → no pinned model");
   assert.match(planner, /\nmode: subagent\n/);
   assert.doesNotMatch(planner, /\nhidden: true\n/, "reachable with @ and /forge-plan");
@@ -451,4 +452,15 @@ test("--agent takes name=model pairs separated by commas", async () => {
   assert.deepEqual(parseAgentModels("forge-builder=ollama/qwen3-coder:30b, forge-plan-critic=anthropic/claude-sonnet-5-5"),
     { "forge-builder": "ollama/qwen3-coder:30b", "forge-plan-critic": "anthropic/claude-sonnet-5-5" });
   assert.throws(() => parseAgentModels("forge-builder"), /--agent expects name=model/);
+});
+
+test("a per-agent model for an agent that no longer exists is skipped with a warning, not a failed upgrade", () => {
+  const dir = makeRepo();
+  install({ dir, target: "v1", model: "gw/luna" });
+  const home = path.join(dir, ".opencode/forge");
+  const cfgFile = path.join(home, "forge.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...JSON.parse(read(cfgFile)), models: { ...JSON.parse(read(cfgFile)).models, agents: { "forge-retired": "x/y" } } }));
+  const r = install({ dir, target: "v1" });
+  assert.ok((r.warnings ?? []).some((w) => /forge-retired/.test(w)), JSON.stringify(r.warnings));
+  assert.throws(() => reconfigureModels({ home, agents: { "forge-nope": "x/y" } }), /Unknown agent "forge-nope"/, "a name you type now is still checked");
 });

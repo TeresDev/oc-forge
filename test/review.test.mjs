@@ -151,6 +151,44 @@ test("PR review refuses a PR from a different repository than origin", () => {
   assert.match(r.stderr, /belongs to repository "orders" but this clone's origin is "billing"/);
 });
 
+test("a long review finding still becomes a fix task (generated tasks are exempt from the planner's budget)", () => {
+  const dir = makeRepo();
+  const created = forge(dir, ["run", "new", "--goal", "sum"]).json;
+  const plan = samplePlan();
+  plan.tasks = plan.tasks.slice(0, 1);
+  fs.writeFileSync(path.join(dir, created.planPath), JSON.stringify(plan));
+  const runId = created.runId;
+  forge(dir, ["plan", "accept", runId]);
+  forge(dir, ["task", "start", runId, "T1"]);
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) {\n  return eval(a + '+' + b);\n}\n" });
+  forge(dir, ["task", "verify", runId, "T1"]);
+  forge(dir, ["task", "verdict", runId, "T1"]);
+  forge(dir, ["task", "commit", runId, "T1"]);
+  // The integrator saved the run's PR; review init picks it up.
+  fs.writeFileSync(path.join(dir, ".forge/runs", runId, "pr.json"), JSON.stringify({ pullRequestId: 9, repository: { id: "r1", name: "demo", project: { name: "P" } } }));
+
+  const init = forge(dir, ["review", "init", "--run", runId]).json;
+  assert.ok(fs.existsSync(path.join(dir, init.reviewDir, "pr.json")));
+  const prep = forge(dir, ["review", "prepare", init.reviewId]);
+  assert.equal(prep.code, 0, prep.stderr);
+  assert.equal(prep.json.pr.id, 9);
+  assert.doesNotMatch(prep.json.lenses.risk.prompt, /git show/, "run reviews read the working tree");
+  forge(dir, ["review", "add", init.reviewId, "--lens", "risk"], JSON.stringify([
+    finding({ file: "src/sum.js", line: 2, endLine: 2, category: "security", title: "eval on caller-controlled input", detail: "sum passes its arguments to eval. " + "x".repeat(1150), suggestion: "Replace eval with plain addition. " + "y".repeat(780) }),
+  ]));
+  forge(dir, ["review", "add", init.reviewId, "--lens", "standards"], "[]");
+  forge(dir, ["review", "add", init.reviewId, "--lens", "tests"], "[]");
+  forge(dir, ["review", "add", init.reviewId, "--lens", "consistency"], JSON.stringify([
+    finding({ file: "src/sum.js", line: 1, endLine: 1, severity: "low", category: "consistency", title: "Function style differs", detail: "Other modules use arrow functions assigned to const exports throughout src." }),
+  ]));
+  const ranked = forge(dir, ["review", "rank", init.reviewId]).json;
+  assert.equal(ranked.post.inline[0].args.pullRequestId, 9);
+
+  const t = forge(dir, ["review", "to-tasks", init.reviewId]);
+  assert.equal(t.code, 0, t.stdout + t.stderr);
+  assert.deepEqual(t.json.created.map((c) => c.id), ["F1-1"]);
+});
+
 test("run review → fix tasks for P1 findings, bounded by maxFixRounds", () => {
   const dir = makeRepo();
   const created = forge(dir, ["run", "new", "--goal", "sum"]).json;

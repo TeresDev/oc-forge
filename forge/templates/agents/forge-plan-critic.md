@@ -45,8 +45,9 @@ Read the goal and the plan (`{{FORGE}} plan show <runId>`), the run folder's `ti
   data, level layouts): it belongs to the builder, who reads the code. Missing implementation detail is NOT an
   issue — builders read the listed files and decide the details; only shared names and formats must be fixed.
 - Wrong order: a task uses something a later task creates.
-- A task that is really two or more jobs, or a design decision left to the builder. Look hardest at tasks writing more
-  than 6 files: one change spanning files is fine, several jobs in one task is not.
+- A task that is really two or more jobs, or a decision other tasks or the user depend on left to one builder (it
+  belongs in a contract or a question). Look hardest at tasks writing more than 6 files: one change spanning files is
+  fine, several jobs in one task is not.
 - A requirement the request leaves open where the plan's guess changes what gets built (scope, behaviour users see,
   rules the checks depend on). Mark it `"needsUser": true` and phrase `question` as the question for the user —
   Forge asks them instead of letting the planner guess again. Do not use it for things the repository or a sensible

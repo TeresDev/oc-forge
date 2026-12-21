@@ -9,7 +9,7 @@ import * as G from "./git.mjs";
 import * as M from "./memory.mjs";
 import { forgeInvocation, runDir } from "./paths.mjs";
 import { writeReport } from "./report.mjs";
-import { collectRunUsage } from "./usage.mjs";
+import { saveRunUsage } from "./usage.mjs";
 import * as R from "./run.mjs";
 import * as V from "./review.mjs";
 import { ForgeError, readJson, readJsonIfExists, writeJson } from "./util.mjs";
@@ -214,9 +214,10 @@ function planning(root, runId, cfg, state, F, notes) {
           prompt:
             `Plan Forge run \`${runId}\`. Goal: ${state.goal}\n${ctx ? `${ctx}\n` : ""}` +
             `The user answered the open ${pending.source === "critic" ? "plan issues" : "questions"}:\n${qaText(pending.items, pending.answer)}\n` +
-            `Update \`${relPlan}\` to follow these answers: remove the \`questions\` field, bake each decision into ` +
-            `\`context.conventions\` and the instructions of the tasks it affects, and write any missing tasks (for more than 8, ` +
-            `in batches of at most 8 with \`${F} plan append ${runId}\`). Make \`${F} plan validate ${runId}\` pass.`,
+            `Update \`${relPlan}\` to follow these answers: in the plan file, remove the \`questions\` field and add each decision to ` +
+            `\`context.conventions\` (or to a contract when tasks share it); change existing tasks with \`${F} plan patch ${runId}\`, and add ` +
+            `missing tasks in batches of at most 8 with \`${F} plan append ${runId}\`. Do not rewrite the whole file. ` +
+            `Make \`${F} plan validate ${runId}\` pass.`,
         },
       ],
       then: thenLaunch(runId, F),
@@ -695,19 +696,9 @@ function reviewing(root, runId, cfg, notes) {
 
 // ------------------------------------------------------------------ finishing
 
-/** Best-effort: tokens and cost per agent from OpenCode's sessions, for the report. Never fails the run. */
-function recordUsage(root, runId, state) {
-  try {
-    const r = collectRunUsage({ root, since: state.createdAt, until: state.finishedAt ?? new Date().toISOString() });
-    writeJson(path.join(runDir(root, runId), "usage.json"), r.ok ? r.usage : { ok: false, reason: r.reason });
-  } catch {
-    // usage is informational only
-  }
-}
-
 function finish(root, runId, cfg, notes) {
   const state = R.finishRun(root, runId);
-  recordUsage(root, runId, state);
+  saveRunUsage(root, runId);
   const report = writeReport(root, runId);
   const memory = vault(
     cfg,

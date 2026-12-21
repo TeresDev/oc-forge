@@ -737,7 +737,9 @@ export function findingsToTasks(root, reviewId, cfg, { maxPriority = cfg.review.
 
   const newPlan = { ...plan, tasks: [...plan.tasks, ...created] };
   const settled = new Set(Object.entries(state.tasks).filter(([, t]) => t.status === "done").map(([id]) => id));
-  const check = validatePlan(newPlan, { ...cfg, plan: { ...cfg.plan, maxTasks: Math.max(cfg.plan.maxTasks, newPlan.tasks.length) } }, { settled });
+  // Fix tasks are generated from reviewer findings, not written by the planner: the planner's instruction budget
+  // doesn't apply to them (budgetFor: none), nor to the plan's existing tasks.
+  const check = validatePlan(newPlan, { ...cfg, plan: { ...cfg.plan, maxTasks: Math.max(cfg.plan.maxTasks, newPlan.tasks.length) } }, { settled, budgetFor: new Set() });
   if (check.errors.length) {
     throw new ForgeError(`Generated fix tasks failed validation:\n${check.errors.map((e) => `  ✗ ${e.path}: ${e.message}`).join("\n")}`);
   }

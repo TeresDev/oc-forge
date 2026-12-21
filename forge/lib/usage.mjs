@@ -5,24 +5,32 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { loadState } from "./run.mjs";
+import { runDir } from "./paths.mjs";
+import { readJsonIfExists, writeJson } from "./util.mjs";
 
 const empty = () => ({ messages: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
 const round = (n) => Math.round(n * 1e6) / 1e6;
 
-/** Sum assistant messages' tokens and cost from session exports, grouped by agent. */
-export function aggregateUsage(exports) {
+/**
+ * Sum assistant messages' tokens and cost from session exports, grouped by agent. With a window, only messages
+ * created inside it count (a long session that spans several runs is split between them, not counted in each).
+ */
+export function aggregateUsage(exports, { from = -Infinity, to = Infinity } = {}) {
   const byAgent = {};
   const total = empty();
   for (const data of exports) {
     for (const m of data?.messages ?? []) {
       if (m?.info?.role !== "assistant") continue;
+      const at = m.info.time?.created;
+      if (typeof at === "number" && (at < from || at > to)) continue;
       const agent = m.info.agent ?? m.info.mode ?? "unknown";
       const t = m.info.tokens ?? {};
       const row = (byAgent[agent] ??= empty());
       for (const target of [row, total]) {
         target.messages += 1;
         target.input += t.input ?? 0;
-        target.output += t.output ?? 0;
+        target.output += (t.output ?? 0) + (t.reasoning ?? 0); // reasoning is billed as output
         target.cacheRead += t.cache?.read ?? 0;
         target.cacheWrite += t.cache?.write ?? 0;
         target.cost = round(target.cost + (m.info.cost ?? 0));
@@ -65,10 +73,15 @@ export function collectRunUsage({ root, since, until, opencode = process.env.FOR
     }
     const from = Date.parse(since);
     const to = Date.parse(until);
+    // OpenCode has printed times both as `time: {created, updated}` and top-level `created`/`updated`; accept either.
+    // A session with no time at all can't be placed in the run's window, so it is left out.
+    const created = (s) => s.time?.created ?? s.created;
+    const updated = (s) => s.time?.updated ?? s.updated ?? created(s);
     const queue = sessions
       .filter((s) => s?.id && (!s.directory || sameDir(s.directory, root)))
-      .filter((s) => (s.time?.updated ?? s.time?.created ?? to) >= from && (s.time?.created ?? from) <= to)
+      .filter((s) => typeof created(s) === "number" && updated(s) >= from && created(s) <= to)
       .map((s) => s.id);
+    const unreadable = [];
     const seen = new Set();
     const exports = [];
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "forge-usage-"));
@@ -80,16 +93,19 @@ export function collectRunUsage({ root, since, until, opencode = process.env.FOR
         seen.add(id);
         const file = path.join(tmp, `${id}.json`);
         const fd = fs.openSync(file, "w");
+        let exported;
         try {
-          run(["export", id], { stdio: ["ignore", fd, "ignore"], encoding: undefined });
+          exported = run(["export", id], { stdio: ["ignore", fd, "ignore"], encoding: undefined });
         } finally {
           fs.closeSync(fd);
         }
         const text = fs.readFileSync(file, "utf8");
         let data;
         try {
+          if (exported.error || exported.status !== 0) throw new Error("export failed");
           data = JSON.parse(text.slice(text.indexOf("{")));
         } catch {
+          unreadable.push(id);
           continue;
         }
         exports.push(data);
@@ -103,7 +119,8 @@ export function collectRunUsage({ root, since, until, opencode = process.env.FOR
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-    return { ok: true, usage: { ...aggregateUsage(exports), sessions: seen.size, since, until } };
+    if (seen.size > 0 && unreadable.length === seen.size) return { ok: false, reason: `none of the ${seen.size} session(s) could be exported` };
+    return { ok: true, usage: { ...aggregateUsage(exports, { from, to }), sessions: seen.size, unreadable, since, until } };
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : String(e) };
   }
@@ -112,11 +129,29 @@ export function collectRunUsage({ root, since, until, opencode = process.env.FOR
 /** Markdown table rows for a usage object (shared by `forge usage` and the report). */
 export function usageTable(usage) {
   const rows = Object.entries(usage.byAgent).sort((a, b) => b[1].cost - a[1].cost);
-  const line = (name, u) => `| ${name} | ${u.messages} | ${u.input} | ${u.output} | ${u.cacheRead} | $${u.cost.toFixed(2)} |`;
+  const money = (n) => (n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
+  const line = (name, u) => `| ${name} | ${u.messages} | ${u.input} | ${u.output} | ${u.cacheRead} | ${money(u.cost)} |`;
   return [
     "| Agent | Messages | Input | Output | Cache read | Cost |",
     "|---|---|---|---|---|---|",
     ...rows.map(([name, u]) => line(name, u)),
     line("**total**", usage.total),
   ].join("\n");
+}
+
+/**
+ * Collect a run's usage and save it as usage.json for the report. A failed collection never replaces a good one
+ * saved earlier (it is only recorded when there is nothing better). Never throws.
+ */
+export function saveRunUsage(root, runId, opts = {}) {
+  try {
+    const state = loadState(root, runId);
+    const r = collectRunUsage({ root, since: state.createdAt, until: state.finishedAt ?? new Date().toISOString(), ...opts });
+    const file = path.join(runDir(root, runId), "usage.json");
+    if (r.ok) writeJson(file, r.usage);
+    else if (!readJsonIfExists(file)?.byAgent) writeJson(file, { ok: false, reason: r.reason });
+    return r;
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  }
 }

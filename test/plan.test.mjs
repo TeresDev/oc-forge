@@ -267,3 +267,17 @@ test("the instruction budget skips finished tasks, so amending an older plan sti
   p.tasks[0].instructions = ["a".repeat(1500)];
   assert.deepEqual(errorsOf(p, { settled: new Set(["T1"]) }), []);
 });
+
+test("budgetFor limits the instruction budget to the tasks being added or revised", () => {
+  const p = samplePlan();
+  p.tasks[1].instructions = ["b".repeat(1500)]; // an old pending task written before the budget existed
+  assert.deepEqual(errorsOf(p, { budgetFor: new Set(["T1"]) }), []);
+  hasError(p, /tasks\[1\] \(T2\)\.instructions: 1500 chars/, { budgetFor: new Set(["T2"]) });
+  hasError(p, /tasks\[1\] \(T2\)\.instructions: 1500 chars/); // full validation still applies everywhere
+});
+
+test("uses must be a list of contract ids", () => {
+  const p = samplePlan();
+  p.tasks[1].uses = "C1";
+  hasError(p, /tasks\[1\] \(T2\)\.uses: must be a list of contract ids/);
+});

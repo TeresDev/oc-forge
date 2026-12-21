@@ -19,7 +19,7 @@ import { analyzeCi, initCi } from "../lib/ci.mjs";
 import { depsPlan, scanDeps } from "../lib/deps.mjs";
 import { releaseNotes } from "../lib/notes.mjs";
 import { forgeInvocation, runDir } from "../lib/paths.mjs";
-import { collectRunUsage, usageTable } from "../lib/usage.mjs";
+import { saveRunUsage, usageTable } from "../lib/usage.mjs";
 import { ForgeError, getPath, readJson, writeJson } from "../lib/util.mjs";
 
 const HELP = `forge — Forge for OpenCode runtime
@@ -207,6 +207,7 @@ async function main(argv) {
     case "run finish": {
       const id = R.resolveRunId(root, rest[0]);
       const state = R.finishRun(root, id);
+      saveRunUsage(root, id);
       const report = writeReport(root, id);
       const memory = withVault(cfg, (vault) => {
         const reviews = (state.reviews ?? []).map((r) => {
@@ -282,10 +283,8 @@ async function main(argv) {
       return out(R.recordCritique(root, id, parsed));
     }
     case "run usage": {
-      const id = R.resolveRunId(root, rest[0]);
-      const state = R.loadState(root, id);
-      const r = collectRunUsage({ root, since: state.createdAt, until: state.finishedAt ?? new Date().toISOString() });
-      writeJson(path.join(runDir(root, id), "usage.json"), r.ok ? r.usage : { ok: false, reason: r.reason });
+      const id = R.resolveRunId(root, rest[0], { anyStatus: true });
+      const r = saveRunUsage(root, id);
       if (json) return out(r.ok ? { runId: id, ...r.usage } : { runId: id, ok: false, reason: r.reason });
       out(r.ok ? usageTable(r.usage) : `Usage not available: ${r.reason}`);
       return r.ok ? 0 : 1;

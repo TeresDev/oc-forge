@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { aggregateUsage, collectRunUsage } from "../forge/lib/usage.mjs";
+import { aggregateUsage, collectRunUsage, usageTable } from "../forge/lib/usage.mjs";
 import { forge, makeRepo, samplePlan, tmpDir } from "./helpers.mjs";
 import { writeReport } from "../forge/lib/report.mjs";
 
@@ -31,7 +31,7 @@ const d = process.env.FAKE_OC_DIR;
 const [cmd, ...a] = process.argv.slice(2);
 if (${fail}) { process.stderr.write("boom"); process.exit(1); }
 if (cmd === "session") { process.stdout.write(fs.readFileSync(d + "/sessions.json", "utf8")); process.exit(0); }
-if (cmd === "export") { process.stdout.write("Exporting session...\\n" + fs.readFileSync(d + "/" + a[0] + ".json", "utf8")); process.exit(0); }
+if (cmd === "export") { if (!fs.existsSync(d + "/" + a[0] + ".json")) { process.stderr.write("no such session"); process.exit(1); } process.stdout.write("Exporting session...\\n" + fs.readFileSync(d + "/" + a[0] + ".json", "utf8")); process.exit(0); }
 process.exit(2);
 `);
   fs.chmodSync(bin, 0o755);
@@ -98,4 +98,79 @@ test("forge run usage writes usage.json, and the report shows cost by agent (or 
   fs.writeFileSync(path.join(repo, ".forge/runs", runId, "usage.json"), JSON.stringify({ ok: false, reason: "opencode not found" }));
   writeReport(repo, runId);
   assert.match(fs.readFileSync(path.join(repo, ".forge/runs", runId, "report.md"), "utf8"), /Usage: not collected \(opencode not found\)/);
+});
+
+describe_usage_fixes();
+function describe_usage_fixes() {
+  test("sessions with top-level created/updated are filtered by time; sessions with no time are left out", () => {
+    const dir = tmpDir();
+    const root = tmpDir();
+    const now = Date.now();
+    fs.writeFileSync(path.join(dir, "sessions.json"), JSON.stringify([
+      { id: "ses_new", directory: root, created: now - 1000, updated: now },
+      { id: "ses_week_old", directory: root, created: now - 7 * 86400_000, updated: now - 7 * 86400_000 },
+      { id: "ses_no_time", directory: root },
+    ]));
+    for (const id of ["ses_new", "ses_week_old", "ses_no_time"]) fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ messages: [msg("forge-planner", 1, 1, 1)] }));
+    const r = collectRunUsage({ root, since: new Date(now - 60_000).toISOString(), until: new Date(now + 60_000).toISOString(), opencode: fakeOpencode(dir), env: { FAKE_OC_DIR: dir } });
+    assert.equal(r.ok, true, r.reason);
+    assert.equal(r.usage.total.cost, 1);
+  });
+
+  test("only messages inside the run's window count (a long session spanning several runs is not counted twice)", () => {
+    const u = aggregateUsage([{ messages: [
+      msg("forge", 1, 1, 1, { time: { created: 1000 } }),
+      msg("forge", 1, 1, 2, { time: { created: 5000 } }),
+      msg("forge", 1, 1, 4),
+    ] }], { from: 2000, to: 9000 });
+    assert.equal(u.total.cost, 6, "the in-window message and the one with no time");
+  });
+
+  test("an export that fails makes the result partial, and the report says the totals are incomplete", () => {
+    const dir = tmpDir();
+    const root = tmpDir();
+    const now = Date.now();
+    fs.writeFileSync(path.join(dir, "sessions.json"), JSON.stringify([
+      { id: "ses_ok", directory: root, time: { created: now, updated: now } },
+      { id: "ses_missing", directory: root, time: { created: now, updated: now } },
+    ]));
+    fs.writeFileSync(path.join(dir, "ses_ok.json"), JSON.stringify({ messages: [msg("forge-planner", 1, 1, 0.5)] }));
+    const r = collectRunUsage({ root, since: new Date(now - 60_000).toISOString(), until: new Date(now + 60_000).toISOString(), opencode: fakeOpencode(dir), env: { FAKE_OC_DIR: dir } });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.usage.unreadable, ["ses_missing"]);
+  });
+
+  test("reasoning tokens count as output, and small costs keep their cents", () => {
+    const u = aggregateUsage([{ messages: [{ info: { role: "assistant", agent: "a", tokens: { input: 1, output: 2, reasoning: 3 }, cost: 0.0042 }, parts: [] }] }]);
+    assert.equal(u.byAgent.a.output, 5);
+    assert.match(usageTable(u), /\$0\.0042/);
+  });
+}
+
+test("usage is saved on run finish, works after the run ended, and a failed collection keeps the good one", async () => {
+  const { saveRunUsage } = await import("../forge/lib/usage.mjs");
+  const repo = makeRepo();
+  const created = forge(repo, ["run", "new", "--goal", "Sum helper"]);
+  const { runId, planPath } = created.json;
+  fs.writeFileSync(path.join(repo, planPath), JSON.stringify(samplePlan()));
+  const dir = tmpDir();
+  const now = Date.now();
+  fs.writeFileSync(path.join(dir, "sessions.json"), JSON.stringify([{ id: "ses_a", directory: fs.realpathSync(repo), time: { created: now, updated: now } }]));
+  fs.writeFileSync(path.join(dir, "ses_a.json"), JSON.stringify({ messages: [msg("forge-planner", 100, 50, 0.12)] }));
+  const env = { FORGE_OPENCODE_BIN: fakeOpencode(dir), FAKE_OC_DIR: dir };
+  const usageFile = path.join(repo, ".forge/runs", runId, "usage.json");
+
+  // A planning run can be finished by hand; finishing records usage.
+  const fin = forge(repo, ["run", "finish", runId], "", env);
+  assert.equal(fin.code, 0, fin.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(usageFile, "utf8")).byAgent["forge-planner"].cost, 0.12);
+
+  // After the run ended, `run usage` (no id) still finds it.
+  const again = forge(repo, ["run", "usage"], "", env);
+  assert.equal(again.code, 0, again.stderr);
+
+  // A later failed collection doesn't overwrite the good result.
+  const r = saveRunUsage(repo, runId, { opencode: fakeOpencode(dir, { fail: true }), env: {} });
+  assert.equal(r.ok, false);
+  assert.equal(JSON.parse(fs.readFileSync(usageFile, "utf8")).byAgent["forge-planner"].cost, 0.12);
 });

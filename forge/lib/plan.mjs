@@ -63,7 +63,7 @@ function normalizeCriterion(c) {
  * Contracts: the names, signatures, constants and formats tasks share, defined once and
  * owned by the task that creates them. A task that `uses` one must run after its owner.
  */
-function validateContracts(plan, taskIds, ancestors, limits, err) {
+function validateContracts(plan, taskIds, ancestors, limits, err, rawUses = new Map()) {
   if (plan.contracts.length > limits.maxContracts) {
     err("contracts", `${plan.contracts.length} contracts; the limit is ${limits.maxContracts}.`);
   }
@@ -82,6 +82,8 @@ function validateContracts(plan, taskIds, ancestors, limits, err) {
   plan.tasks.forEach((t, i) => {
     if (!isPlainObject(t)) return;
     const label = `tasks[${i}] (${t.id})`;
+    const raw = rawUses.get(t);
+    if (raw !== undefined && !Array.isArray(raw)) err(`${label}.uses`, "must be a list of contract ids, e.g. [\"C1\"]");
     t.uses.forEach((id, j) => {
       const c = byId.get(id);
       if (!c) return err(`${label}.uses[${j}]`, `no contract ${id}`);
@@ -126,7 +128,7 @@ export function writeOverlap(a, b) {
  * declaring a dependency, because a finished task can no longer run in parallel with anything.
  * @returns {{errors: {path: string, message: string}[], warnings: {path: string, message: string}[], plan: object}}
  */
-export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null, threads = null } = {}) {
+export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null, threads = null, budgetFor = null } = {}) {
   const limits = cfg.plan;
   const errors = [];
   const warnings = [];
@@ -192,7 +194,10 @@ export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null,
     });
     const instructionChars = t.instructions.reduce((n, s) => n + (typeof s === "string" ? s.length : 0), 0);
     // Finished tasks of an accepted plan are history: an amendment must not fail on them.
-    if (limits.maxInstructionChars && instructionChars > limits.maxInstructionChars && !settled.has(t.id)) {
+    // The budget is for what the planner writes now: amend/revise pass the ids they add or change (`budgetFor`),
+    // so tasks of a plan accepted before the budget existed, and generated fix tasks, are not held to it.
+    const budgeted = budgetFor ? budgetFor.has(t.id) : !settled.has(t.id);
+    if (limits.maxInstructionChars && instructionChars > limits.maxInstructionChars && budgeted) {
       err(`${label}.instructions`, `${instructionChars} chars; the limit is ${limits.maxInstructionChars} — put shared names and signatures in contracts and leave the details to the builder.`);
     }
 
@@ -218,7 +223,8 @@ export function validatePlan(rawPlan, cfg, { settled = new Set(), ticket = null,
   const cycle = findCycle(plan.tasks.filter(isPlainObject));
   if (cycle) err("tasks", `Dependency cycle: ${cycle.join(" -> ")}.`);
 
-  validateContracts(plan, ids, cycle ? null : ancestorMap(plan.tasks.filter(isPlainObject)), limits, err);
+  const rawUses = new Map(plan.tasks.map((t, i) => [t, isPlainObject(rawPlan.tasks?.[i]) ? rawPlan.tasks[i].uses : undefined]));
+  validateContracts(plan, ids, cycle ? null : ancestorMap(plan.tasks.filter(isPlainObject)), limits, err, rawUses);
 
   // Two tasks writing the same file must be ordered, otherwise parallel builders collide and
   // the scope check cannot attribute the change.
