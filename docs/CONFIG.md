@@ -14,6 +14,7 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 |---|---|---|
 | `models.default` | `"auto:luna"` | Model for every agent except the planner. `auto:<text>` picks the first `opencode models` id containing `<text>`, preferring GPT-6 ids. |
 | `models.planner` | `"inherit"` | Planner model. `inherit` = not pinned: choose it in the TUI with `/models`. Or set `"provider/model"`. |
+| `models.agents` | `{}` | Per-agent models, e.g. `{"forge-plan-critic": "anthropic/claude-sonnet-5-5", "forge-builder": "ollama/qwen3-coder:30b"}`. Each wins over its role's model for that agent only (`inherit` pins none, `auto:<text>` resolves as above). Set with `forge models --agent name=model,...`. |
 
 ## `plan` — granularity rules enforced by `forge plan validate`
 
@@ -24,6 +25,9 @@ Inspect the result with `node .opencode/forge/bin/forge.mjs config show`. Read o
 | `hardMaxFilesPerTask` | 12 | Hard limit: above it the plan is rejected. Files matched by a task's `files.generated` globs count toward neither |
 | `askUser` | true | Pause the run and ask you (numbered questions with suggested defaults) when the plan needs a decision only you can make: planner questions, critic issues marked `needsUser` or still open after the revision rounds, tasks that failed every attempt. `false` = never pause: the planner decides, open critic issues are accepted, blocked tasks stay blocked (use for unattended/headless runs) |
 | `maxInstructionsPerTask` | 8 | Steps per task |
+| `maxInstructionChars` | 1200 | Characters of instructions per task. Instructions say what and where; shared names and signatures go in `contracts`; builders read the code for the rest. Finished tasks of an accepted plan are exempt |
+| `maxContracts` | 60 | Contracts per plan |
+| `maxContractChars` | 600 | Characters per contract `definition` |
 | `maxCriteriaPerTask` | 6 | Acceptance criteria per task |
 | `maxObjectiveLength` | 200 | Characters in a task objective (which must also be one sentence) |
 | `requireMachineCheck` | true | Each task needs ≥1 non-`review` check |

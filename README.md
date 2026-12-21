@@ -32,6 +32,12 @@ permissions and model gateway.
   names every file it writes. Over 6 files gets a warning (the critic checks it is really one job), over 12 is rejected.
   Files a task's commands generate, such as rendered images, are declared as folder globs (`files.generated`). They
   don't count toward the limit and are committed with the task. Each builder sees only its own brief.
+* **Short plans, shared names defined once.** Anything two tasks must agree on (a signature, a data shape, a file
+  format, a constant) is a **contract** in the plan, owned by the task that creates it and shown in the brief of every
+  task that `uses` it. Instructions say what and where in about 1,200 characters; the builder reads the code and
+  decides the details, so the planner (usually your most expensive model) writes far less, and invents no values
+  nobody asked for. The planner and critic fix problems with `forge plan patch` (one task at a time), never by
+  rewriting the plan.
 * **It asks you instead of guessing.** The plan is what everything else runs off, so decisions only you can make are
   put to you: questions the planner raises before designing tasks, plan problems the critic says need you or that
   the planner could not fix in its revision rounds, and tasks that failed every attempt. The run pauses with numbered
@@ -284,9 +290,14 @@ Forge has three model settings:
   node .opencode/forge/bin/forge.mjs models --planner <provider/model>    # planner (or: inherit)
   node .opencode/forge/bin/forge.mjs models --main <provider/model>       # pin the main agents (default: inherit)
   ```
-  Restart OpenCode afterwards (on 2.x also `opencode service restart` if the old model is still used). You can also
-  override one agent in `opencode.json`: `{"agent": {"forge-planner": {"model": "provider/model"}}}` (allowed by the
-  clash check, because it only changes settings).
+  Restart OpenCode afterwards (on 2.x also `opencode service restart` if the old model is still used).
+* **Any agent on any model.** Give single agents their own model, from any provider OpenCode supports:
+  ```bash
+  node .opencode/forge/bin/forge.mjs models --agent forge-plan-critic=anthropic/claude-sonnet-5-5,forge-builder=ollama/qwen3-coder:30b
+  ```
+  It is saved in `forge.json` (`models.agents`) and kept on reinstall. You can also override one agent in
+  `opencode.json`: `{"agent": {"forge-planner": {"model": "provider/model"}}}` (allowed by the clash check, because
+  it only changes settings).
 
 ## Commands and skills
 
@@ -484,6 +495,11 @@ Most of a run's time is model round trips, so Forge keeps them to a minimum:
   would pass on wrong code; `auto` skips it for plans under 3 tasks.
 * **Parallel reviewers.** The review lenses run at the same time. Builders can too (`run.maxParallelBuilders`);
   see the caveat in [CONFIG](docs/CONFIG.md).
+
+**What a run cost.** When a run finishes, Forge reads OpenCode's own session records for it and adds a **Cost by
+agent** table to `report.md` (messages, input/output/cache tokens and cost per agent, as your provider reports them;
+also in `.forge/runs/<id>/usage.json`). `node .opencode/forge/bin/forge.mjs run usage <runId>` collects it on demand.
+If OpenCode can't be read, the report says so and the run is unaffected.
 
 To measure a real run on your own model, use `test/bench/real-run.mjs` (see the header of that file).
 
