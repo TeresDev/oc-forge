@@ -141,6 +141,55 @@ export function appendPlanTasks(root, runId, raw) {
   return { added: tasks.map((t) => t.id), total: plan.tasks.length };
 }
 
+/**
+ * Edit a plan that is still being written, one task or contract at a time, so fixing a validation or critic
+ * issue never means re-reading or rewriting the whole plan file. `patch` is
+ * `{ tasks: { <id>: {fields} | null }, contracts: { <id>: {fields} | null } }`: fields shallow-merge into the
+ * existing item (or create it when the id is new); null removes it. The patch is saved even when the plan is then
+ * invalid, so the planner can keep fixing; `dryRun` validates without saving.
+ */
+export function patchPlan(root, runId, patch, cfg, { dryRun = false } = {}) {
+  const state = loadState(root, runId);
+  if (state.status !== "planning") throw new ForgeError("plan patch works while planning; use plan amend or plan revise after the plan is accepted.");
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new ForgeError("Expected a JSON object: { \"tasks\": { \"T3\": {...} | null }, \"contracts\": { \"C1\": {...} | null } }.");
+  const file = planPath(root, runId);
+  if (!fs.existsSync(file)) throw new ForgeError(`Write ${path.relative(root, file)} first, then patch it.`);
+  const plan = readJson(file);
+  const apply = (list, changes, kind) => {
+    const items = Array.isArray(list) ? [...list] : [];
+    for (const [id, fields] of Object.entries(changes ?? {})) {
+      const at = items.findIndex((x) => x?.id === id);
+      if (fields === null) {
+        if (at < 0) throw new ForgeError(`No ${kind} ${id} to remove.`);
+        items.splice(at, 1);
+      } else if (fields && typeof fields === "object" && !Array.isArray(fields)) {
+        if (at < 0) items.push({ id, ...fields });
+        else items[at] = { ...items[at], ...fields, id };
+      } else {
+        throw new ForgeError(`${kind} ${id}: give an object of fields to set, or null to remove it.`);
+      }
+    }
+    return items;
+  };
+  const next = { ...plan, tasks: apply(plan.tasks, patch.tasks, "task"), contracts: apply(plan.contracts, patch.contracts, "contract") };
+  if (!next.contracts.length && !Array.isArray(plan.contracts)) delete next.contracts;
+  const result = validatePlan(next, cfg, runValidationContext(root, runId));
+  if (!dryRun) {
+    writeJson(file, next);
+    event(root, runId, "plan.patched", { tasks: Object.keys(patch.tasks ?? {}), contracts: Object.keys(patch.contracts ?? {}) });
+  }
+  return result;
+}
+
+/** One task of a plan with the contracts it owns or uses: a small read instead of the whole plan. */
+export function showPlanTask(root, runId, taskId) {
+  const plan = loadPlan(root, runId);
+  const task = plan.tasks.find((t) => t.id === taskId);
+  if (!task) throw new ForgeError(`No task ${taskId} in run ${runId}.`);
+  const contracts = (plan.contracts ?? []).filter((c) => c.owner === taskId || (task.uses ?? []).includes(c.id));
+  return { task, contracts };
+}
+
 /** Extra validation context a run carries: its work item and (address mode) its PR threads. */
 export function runValidationContext(root, runId) {
   const dir = runDir(root, runId);

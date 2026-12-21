@@ -340,3 +340,52 @@ test("a plan without contracts gets no contract headings in its briefs", () => {
   const brief = fs.readFileSync(path.join(dir, t1.json.briefPath), "utf8");
   assert.doesNotMatch(brief, /Contracts you/);
 });
+
+test("plan patch edits single tasks and contracts while planning, and validates", () => {
+  const dir = makeRepo();
+  const { runId, planPath } = newRunWithPlan(dir);
+  const read = () => JSON.parse(fs.readFileSync(path.join(dir, planPath), "utf8"));
+  const titleBefore = read().tasks[1].title;
+
+  // Replace one field of T2 only; add a contract.
+  const r1 = forge(dir, ["plan", "patch", runId], JSON.stringify({
+    tasks: { T2: { instructions: ["Assert sum(2, 3) === 5 in test/sum.test.js."], uses: ["C1"] } },
+    contracts: { C1: { name: "sum", owner: "T1", definition: "export function sum(a, b) in src/sum.js" } },
+  }));
+  assert.equal(r1.code, 0, r1.stdout + r1.stderr);
+  assert.match(r1.stdout, /PLAN VALID/);
+  const p1 = read();
+  assert.deepEqual(p1.tasks[1].instructions, ["Assert sum(2, 3) === 5 in test/sum.test.js."]);
+  assert.equal(p1.tasks[1].title, titleBefore);
+  assert.deepEqual(p1.contracts, [{ id: "C1", name: "sum", owner: "T1", definition: "export function sum(a, b) in src/sum.js" }]);
+
+  // An invalid patch is reported (exit 1) and stays applied so the planner can keep fixing.
+  const r2 = forge(dir, ["plan", "patch", runId], JSON.stringify({ tasks: { T2: { uses: ["C9"] } } }));
+  assert.equal(r2.code, 1);
+  assert.match(r2.stdout, /no contract C9/);
+  assert.deepEqual(read().tasks[1].uses, ["C9"]);
+
+  // --dry-run validates without saving; null removes.
+  const r3 = forge(dir, ["plan", "patch", runId, "--dry-run"], JSON.stringify({ tasks: { T2: null }, contracts: { C1: null } }));
+  assert.equal(read().tasks.length, 2, "dry run saved nothing");
+  assert.equal(r3.code, 0, r3.stdout);
+  const r4 = forge(dir, ["plan", "patch", runId], JSON.stringify({ tasks: { T2: null } }));
+  assert.equal(r4.code, 0, r4.stdout + r4.stderr);
+  assert.deepEqual(read().tasks.map((t) => t.id), ["T1"]);
+
+  // show --task gives one task with its contracts.
+  forge(dir, ["plan", "patch", runId], JSON.stringify({ tasks: { T1: { uses: [] } } }));
+  const shown = forge(dir, ["plan", "show", runId, "--task", "T1"]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.equal(shown.json.task.id, "T1");
+  assert.deepEqual(shown.json.contracts.map((c) => c.id), ["C1"]);
+});
+
+test("plan patch is refused once the plan is accepted", () => {
+  const dir = makeRepo();
+  const { runId } = newRunWithPlan(dir);
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+  const r = forge(dir, ["plan", "patch", runId], JSON.stringify({ tasks: { T1: { title: "x" } } }));
+  assert.notEqual(r.code, 0);
+  assert.match(r.stderr + r.stdout, /plan patch works while planning; use plan amend or plan revise after the plan is accepted/);
+});

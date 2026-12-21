@@ -35,9 +35,10 @@ PLANS
   forge plan validate <runId|file>         schema + granularity rules (exit 1 when invalid)
   forge plan accept [runId] [--allow-dirty] lock the plan, create the run branch
   forge plan append <runId>                append a batch of tasks (JSON array on stdin) to a plan being written
+  forge plan patch <runId> [--dry-run]     change single tasks/contracts of a plan being written (JSON on stdin), then validate
   forge plan amend <runId> <tasks.json> [--dry-run]   append tasks to an accepted plan
   forge plan revise <runId> <tasks.json> [--dry-run]  rewrite unfinished (pending/failed/blocked) tasks of an accepted plan
-  forge plan show [runId]
+  forge plan show [runId] [--task T3 | --contracts]   the plan, one task with its contracts, or the contracts
 
 TASKS
   forge advance [runId] | --goal '<idea>' [--context '…'] | --address <PR id or URL>
@@ -280,7 +281,23 @@ async function main(argv) {
     }
     case "plan show": {
       const id = R.resolveRunId(root, rest[0]);
+      if (flags.task) return out(R.showPlanTask(root, id, String(flags.task)));
+      if (flags.contracts) return out({ contracts: R.loadPlan(root, id).contracts ?? [] });
       return out(R.loadPlan(root, id));
+    }
+    case "plan patch": {
+      const [id] = need(rest, 1, "forge plan patch <runId> [--dry-run] (JSON {tasks:{id:{...}|null}, contracts:{id:{...}|null}} on stdin or --file)");
+      const text = flags.file ? fs.readFileSync(path.resolve(root, String(flags.file)), "utf8") : readStdin();
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (e) {
+        throw new ForgeError(`The patch must be JSON: ${e.message}`);
+      }
+      const result = R.patchPlan(root, id, parsed, cfg, { dryRun: Boolean(flags["dry-run"]) });
+      if (json) out({ valid: result.errors.length === 0, errors: result.errors, warnings: result.warnings, saved: !flags["dry-run"] });
+      else out(formatValidation(result) + (flags["dry-run"] ? "\n(dry run: nothing saved)" : ""));
+      return result.errors.length ? 1 : 0;
     }
 
     // ------------------------------------------------------------ task
