@@ -18,8 +18,9 @@ import { describePr, detectCommands, shipCheck } from "../lib/ship.mjs";
 import { analyzeCi, initCi } from "../lib/ci.mjs";
 import { depsPlan, scanDeps } from "../lib/deps.mjs";
 import { releaseNotes } from "../lib/notes.mjs";
-import { forgeInvocation } from "../lib/paths.mjs";
-import { ForgeError, getPath, readJson } from "../lib/util.mjs";
+import { forgeInvocation, runDir } from "../lib/paths.mjs";
+import { collectRunUsage, usageTable } from "../lib/usage.mjs";
+import { ForgeError, getPath, readJson, writeJson } from "../lib/util.mjs";
 
 const HELP = `forge — Forge for OpenCode runtime
 
@@ -39,6 +40,7 @@ PLANS
   forge plan amend <runId> <tasks.json> [--dry-run]   append tasks to an accepted plan
   forge plan revise <runId> <tasks.json> [--dry-run]  rewrite unfinished (pending/failed/blocked) tasks of an accepted plan
   forge plan show [runId] [--task T3 | --contracts]   the plan, one task with its contracts, or the contracts
+  forge run usage [runId]                  tokens and cost per agent (from OpenCode's sessions); saved for the report
 
 TASKS
   forge advance [runId] | --goal '<idea>' [--context '…'] | --address <PR id or URL>
@@ -278,6 +280,15 @@ async function main(argv) {
         }
       })();
       return out(R.recordCritique(root, id, parsed));
+    }
+    case "run usage": {
+      const id = R.resolveRunId(root, rest[0]);
+      const state = R.loadState(root, id);
+      const r = collectRunUsage({ root, since: state.createdAt, until: state.finishedAt ?? new Date().toISOString() });
+      writeJson(path.join(runDir(root, id), "usage.json"), r.ok ? r.usage : { ok: false, reason: r.reason });
+      if (json) return out(r.ok ? { runId: id, ...r.usage } : { runId: id, ok: false, reason: r.reason });
+      out(r.ok ? usageTable(r.usage) : `Usage not available: ${r.reason}`);
+      return r.ok ? 0 : 1;
     }
     case "plan show": {
       const id = R.resolveRunId(root, rest[0]);

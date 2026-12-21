@@ -9,9 +9,10 @@ import * as G from "./git.mjs";
 import * as M from "./memory.mjs";
 import { forgeInvocation, runDir } from "./paths.mjs";
 import { writeReport } from "./report.mjs";
+import { collectRunUsage } from "./usage.mjs";
 import * as R from "./run.mjs";
 import * as V from "./review.mjs";
-import { ForgeError, readJson, readJsonIfExists } from "./util.mjs";
+import { ForgeError, readJson, readJsonIfExists, writeJson } from "./util.mjs";
 import { formatValidation } from "./plan.mjs";
 import * as A from "./address.mjs";
 
@@ -694,8 +695,19 @@ function reviewing(root, runId, cfg, notes) {
 
 // ------------------------------------------------------------------ finishing
 
+/** Best-effort: tokens and cost per agent from OpenCode's sessions, for the report. Never fails the run. */
+function recordUsage(root, runId, state) {
+  try {
+    const r = collectRunUsage({ root, since: state.createdAt, until: state.finishedAt ?? new Date().toISOString() });
+    writeJson(path.join(runDir(root, runId), "usage.json"), r.ok ? r.usage : { ok: false, reason: r.reason });
+  } catch {
+    // usage is informational only
+  }
+}
+
 function finish(root, runId, cfg, notes) {
   const state = R.finishRun(root, runId);
+  recordUsage(root, runId, state);
   const report = writeReport(root, runId);
   const memory = vault(
     cfg,

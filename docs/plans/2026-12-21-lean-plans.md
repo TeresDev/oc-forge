@@ -14,7 +14,7 @@
 - A plan gains a `contracts` list: names, signatures and constants that tasks share. Each is defined once, by the task that owns it. Tasks list the contracts they `use`, and `forge task start` puts the owned and used contracts into the brief.
 - The validator caps instruction text per task, so detail moves to contracts or is left to the builder, who already reads the code.
 - `forge plan patch` edits single tasks and contracts; `plan show --task` reads one.
-- `forge usage` reads OpenCode's own session exports (provider-neutral tokens and cost), groups them by agent, and the report shows them.
+- `forge run usage` reads OpenCode's own session exports (provider-neutral tokens and cost), groups them by agent, and the report shows them.
 - `models.agents` overrides the model of any single agent.
 
 **Tech Stack:** Node ESM, `node:test`, OpenCode CLI (`opencode session list`, `opencode export`).
@@ -131,7 +131,7 @@
 
 ### Task 5: Tokens and cost per agent
 
-**Files:** Create `forge/lib/usage.mjs`. Modify `forge/bin/forge.mjs` (`forge usage`), `forge/lib/report.mjs`, `forge/lib/pilot.mjs` (collect at run end). Test `test/usage.test.mjs`.
+**Files:** Create `forge/lib/usage.mjs`. Modify `forge/bin/forge.mjs` (`forge run usage`), `forge/lib/report.mjs`, `forge/lib/pilot.mjs` (collect at run end). Test `test/usage.test.mjs`.
 
 **Interfaces:**
 - `aggregateUsage(exports: object[]): { byAgent: Record<string, { messages, input, output, cacheRead, cacheWrite, cost }>, total: {...} }` sums assistant messages' `info.tokens` and `info.cost`, grouped by `info.agent ?? info.mode ?? "unknown"`.
@@ -140,7 +140,7 @@
   2. Keep sessions whose directory is `root` and whose time falls within [since, until].
   3. Export each with `opencode export <id>` to a temp file (never a pipe: OpenCode truncates them).
   4. Recurse into child sessions through the tool parts' `state.metadata.sessionId`, as test/bench/real-run.mjs does.
-- `forge usage <runId>` writes `.forge/runs/<id>/usage.json` and prints a table: agent · messages · input · output · cache read · cost, plus a total.
+- `forge run usage <runId>` writes `.forge/runs/<id>/usage.json` and prints a table: agent · messages · input · output · cache read · cost, plus a total.
 - Pilot: when a run reaches `run.finished`, collect usage (best-effort, at most 60 s), then write the report.
 - Report: a `## Cost by agent` section from usage.json when present, else `Usage: not collected (<reason>)`.
 
@@ -172,6 +172,6 @@
 
 **Files:** Modify `README.md`, `docs/CONFIG.md`, `docs/ARCHITECTURE.md`. Create `docs/plans/2026-12-21-lean-plans-results.md`.
 
-- [ ] Step 1: Docs: contracts and `uses`, the instruction budget, `plan patch`/`show --task`, `forge usage` and the cost table, `models.agents`, and the new config keys.
+- [ ] Step 1: Docs: contracts and `uses`, the instruction budget, `plan patch`/`show --task`, `forge run usage` and the cost table, `models.agents`, and the new config keys.
 - [ ] Step 2: Offline before/after. Re-validate the four Pocket Peaks plans under the new rules (count the tasks over the instruction budget and the instruction chars that would move), and record those numbers. A live before/after planner run needs the user's OpenCode setup and paid model; it is listed as a follow-up in the results doc, not run here.
 - [ ] Step 3: `npm test`, `npm run check`. Step 4: commit `Docs for lean plans, usage and per-agent models`.

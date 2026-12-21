@@ -4,6 +4,7 @@ import { loadMeta } from "./review.mjs";
 import { loadPlan, loadState } from "./run.mjs";
 import { runDir } from "./paths.mjs";
 import { readJsonIfExists, readJsonl, writeText } from "./util.mjs";
+import { usageTable } from "./usage.mjs";
 
 export function writeReport(root, runId) {
   const state = loadState(root, runId);
@@ -61,6 +62,9 @@ export function writeReport(root, runId) {
       }
     }
   }
+  const usage = readJsonIfExists(path.join(runDir(root, runId), "usage.json"));
+  if (usage?.byAgent) L.push("", "## Cost by agent", "", usageTable(usage), "", `_From ${usage.sessions ?? "?"} OpenCode session(s); cost as reported by the provider._`);
+  else if (usage?.ok === false) L.push("", `Usage: not collected (${usage.reason})`);
   L.push("", `_${events.length} events in .forge/runs/${runId}/events.jsonl_`);
   const file = path.join(runDir(root, runId), "report.md");
   writeText(file, L.join("\n") + "\n");
