@@ -26,6 +26,7 @@ const FORGE_SRC = path.resolve(args.forge ?? REPO);
 const BIN = args.opencode ?? process.env.OPENCODE_BIN ?? "opencode";
 const LABEL = args.label ?? path.basename(FORGE_SRC);
 const OUT = path.resolve(args.out ?? fs.mkdtempSync(path.join(os.tmpdir(), "forge-bench-")));
+fs.mkdirSync(OUT, { recursive: true }); // --out may name a folder that doesn't exist yet
 const DEFAULT_IDEA =
   "Add an applyDiscount(total, percent) function to src/cart.js that returns the total reduced by percent, rounded to " +
   "2 decimals, and throws a RangeError when percent is below 0 or above 100. Export it next to cartTotal and add " +
