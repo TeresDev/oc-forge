@@ -174,7 +174,7 @@ export function adoCommands(ado, projectDir) {
   return [...set];
 }
 
-export function renderAgent(tpl, { target, vars, partials, models, ado }) {
+export function renderAgent(tpl, { target, vars, partials, models, ado, name }) {
   const { meta: rawMeta, body } = tpl;
   const extra = rawMeta.ado ? adoShellRules(ado) : {};
   const meta = Object.keys(extra).length
@@ -183,7 +183,9 @@ export function renderAgent(tpl, { target, vars, partials, models, ado }) {
   const fm = ["---", `${GENERATED_MARK} — edit forge.json and run \`forge models\` instead of editing this file`];
   fm.push(`description: ${q(meta.description)}`);
   fm.push(`mode: ${meta.mode}`);
-  const model = meta.model === "planner" ? models.planner : meta.model === "main" ? (models.main ?? "inherit") : meta.model === "worker" ? models.default : meta.model;
+  const roleModel = meta.model === "planner" ? models.planner : meta.model === "main" ? (models.main ?? "inherit") : meta.model === "worker" ? models.default : meta.model;
+  // A per-agent choice (models.agents["forge-builder"]) wins over the role's model, for that agent only.
+  const model = name && models.agents?.[name] ? models.agents[name] : roleModel;
   if (model && model !== "inherit") fm.push(`model: ${q(model)}`);
   if (meta.steps) fm.push(`steps: ${meta.steps}`);
   if (meta.color) fm.push(`color: ${q(meta.color)}`);
@@ -236,6 +238,33 @@ export function listModels({ opencodeBin = defaultBin(), cwd = process.cwd() } =
     (providers[p] ??= []).push(id);
   }
   return providers;
+}
+
+/** `forge models --agent a=provider/model,b=auto:luna` → { a: "provider/model", b: "auto:luna" }. */
+export function parseAgentModels(text) {
+  const out = {};
+  for (const pair of String(text).split(",").map((x) => x.trim()).filter(Boolean)) {
+    const eq = pair.indexOf("=");
+    if (eq <= 0 || eq === pair.length - 1) throw new ForgeError(`--agent expects name=model pairs, e.g. forge-builder=ollama/qwen3-coder:30b (got "${pair}").`);
+    out[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+  }
+  return out;
+}
+
+/** The agent names Forge installs (agents/*.md in the templates). */
+function agentNames(templatesDir) {
+  return fs.readdirSync(path.join(templatesDir, "agents")).filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3)).sort();
+}
+
+/** Check per-agent model overrides against the installed agent names, then resolve each like any model spec. */
+function resolveAgentModels(agents, templatesDir, opts) {
+  const names = agentNames(templatesDir);
+  const out = {};
+  for (const [name, spec] of Object.entries(agents ?? {})) {
+    if (!names.includes(name)) throw new ForgeError(`Unknown agent "${name}". Forge's agents: ${names.join(", ")}.`);
+    out[name] = resolveModel(spec, opts);
+  }
+  return out;
 }
 
 export function resolveModel(spec, { opencodeBin = process.env.FORGE_OPENCODE_BIN || "opencode", listing, cwd } = {}) {
@@ -567,7 +596,7 @@ function buildOutputs({ templatesDir, target, configRoot, scope, projectDir, mod
   const md = (sub) => fs.readdirSync(path.join(templatesDir, sub)).filter((x) => x.endsWith(".md")).sort();
   for (const f of md("agents")) {
     const tpl = parseTemplate(fs.readFileSync(path.join(templatesDir, "agents", f), "utf8"), f);
-    out.push({ kind: "agents", name: f.slice(0, -3), rel: `agents/${f}`, description: tpl.meta.description, content: renderAgent(tpl, { target, vars, partials, models, ado }) });
+    out.push({ kind: "agents", name: f.slice(0, -3), rel: `agents/${f}`, description: tpl.meta.description, content: renderAgent(tpl, { target, vars, partials, models, ado, name: f.slice(0, -3) }) });
   }
   for (const f of md("commands")) {
     const tpl = parseTemplate(fs.readFileSync(path.join(templatesDir, "commands", f), "utf8"), f);
@@ -837,6 +866,7 @@ function installOnce(opts) {
     main: resolveModel(models.main, { listing: opts.listing, cwd: projectDir }),
     default: resolveModel(models.default, { listing: opts.listing, cwd: projectDir }),
     planner: resolveModel(models.planner, { listing: opts.listing, cwd: projectDir }),
+    agents: resolveAgentModels(models.agents, path.join(source, "templates"), { listing: opts.listing, cwd: projectDir }),
   };
   if (opts.adoVia || opts.adoSkills) {
     if (opts.adoVia && !["mcp", "skills"].includes(opts.adoVia)) throw new ForgeError("--ado must be mcp or skills.");
@@ -954,7 +984,7 @@ function namesOf(rels) {
 }
 
 /** Change the worker/planner model of an existing install and re-render the agent files (same safety checks). */
-export function reconfigureModels({ home = FORGE_HOME, model, planner, main, ado: adoChange, listing, opencodeBin, verify = true } = {}) {
+export function reconfigureModels({ home = FORGE_HOME, model, planner, main, agents, ado: adoChange, listing, opencodeBin, verify = true } = {}) {
   const manifest = readJsonIfExists(path.join(home, MANIFEST));
   if (!manifest) throw new ForgeError(`No install manifest in ${home}. Install with \`oc-forge install\` first.`);
   const cfgFile = path.join(home, "forge.json");
@@ -968,8 +998,14 @@ export function reconfigureModels({ home = FORGE_HOME, model, planner, main, ado
   if (model) models.default = model;
   if (planner) models.planner = planner;
   if (main) models.main = main;
+  if (agents) models.agents = { ...(models.agents ?? {}), ...agents };
   const cwd = manifest.projectDir ?? process.cwd();
-  const resolved = { main: resolveModel(models.main, { listing, cwd }), default: resolveModel(models.default, { listing, cwd }), planner: resolveModel(models.planner, { listing, cwd }) };
+  const resolved = {
+    main: resolveModel(models.main, { listing, cwd }),
+    default: resolveModel(models.default, { listing, cwd }),
+    planner: resolveModel(models.planner, { listing, cwd }),
+    agents: resolveAgentModels(models.agents, path.join(home, "templates"), { listing, cwd }),
+  };
   const outputs = buildOutputs({ templatesDir: path.join(home, "templates"), target: manifest.target, configRoot: manifest.configRoot, scope: manifest.scope, projectDir: manifest.projectDir, models: resolved, ado });
   for (const o of outputs) {
     const dest = path.join(manifest.configRoot, o.rel);

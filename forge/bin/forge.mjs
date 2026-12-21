@@ -100,7 +100,7 @@ CONFIG
   forge config show | get <key> | path
   forge guide [debugging|tdd|verification]   Forge's working guides (for Forge's agents; list them with no name)
   forge doctor
-  forge models [--model provider/model] [--planner provider/model|inherit] [--main provider/model|inherit]   re-render agents
+  forge models [--model provider/model] [--planner provider/model|inherit] [--main provider/model|inherit] [--agent name=model,...]   re-render agents
   forge models --list [--filter text]   current Forge models + the models OpenCode offers, by provider
   forge ado [--via mcp|skills] [--skill name[,name]]   show / change how Forge reaches Azure DevOps (re-renders agents)
 
@@ -574,7 +574,7 @@ async function main(argv) {
       return report.ok ? 0 : 1;
     }
     case "models": {
-      const { reconfigureModels, listModels, readManifest } = await import("../lib/install.mjs");
+      const { reconfigureModels, listModels, readManifest, parseAgentModels } = await import("../lib/install.mjs");
       if (flags.list) {
         const m = readManifest(FORGE_HOME);
         const filter = str(flags.filter)?.toLowerCase();
@@ -587,12 +587,13 @@ async function main(argv) {
           );
         }
         return out({
-          current: { main: m?.models?.main ?? "inherit", worker: m?.models?.default ?? null, planner: m?.models?.planner ?? null },
+          current: { main: m?.models?.main ?? "inherit", worker: m?.models?.default ?? null, planner: m?.models?.planner ?? null, agents: m?.models?.agents ?? {} },
           note: "main = forge and the agents you talk to (inherit = your /models choice); worker = every Forge subagent except the planner",
           providers,
         });
       }
-      return out(reconfigureModels({ home: FORGE_HOME, model: str(flags.model), planner: str(flags.planner), main: str(flags.main) }));
+      const agents = str(flags.agent) ? parseAgentModels(str(flags.agent)) : undefined;
+      return out(reconfigureModels({ home: FORGE_HOME, model: str(flags.model), planner: str(flags.planner), main: str(flags.main), agents }));
     }
     case "ado": {
       const { reconfigureModels, adoSettings, adoCommands, findAdoSkills, readManifest } = await import("../lib/install.mjs");

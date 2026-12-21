@@ -373,7 +373,7 @@ test("forge models --list: current Forge models and OpenCode's models by provide
   install({ dir, model: "gw/luna", opencodeBin: FAKE_OC });
   const cli = (...a) => spawnSync(process.execPath, [path.join(dir, ".opencode/forge/bin/forge.mjs"), ...a], { cwd: dir, env: { ...process.env, FORGE_OPENCODE_BIN: FAKE_OC, PWD: dir }, encoding: "utf8" });
   const all = JSON.parse(cli("models", "--list", "--json").stdout);
-  assert.deepEqual(all.current, { main: "inherit", worker: "gw/luna", planner: "inherit" });
+  assert.deepEqual(all.current, { main: "inherit", worker: "gw/luna", planner: "inherit", agents: {} });
   assert.deepEqual(all.providers, { gateway: ["gateway/gpt-6-luna"], anthropic: ["anthropic/claude-opus-5-5"] });
   assert.deepEqual(JSON.parse(cli("models", "--list", "--filter", "luna", "--json").stdout).providers, { gateway: ["gateway/gpt-6-luna"] });
   assert.deepEqual(JSON.parse(cli("models", "--list", "--filter", "anthropic", "--json").stdout).providers, { anthropic: ["anthropic/claude-opus-5-5"] });
@@ -429,4 +429,26 @@ test("oc-forge CLI: render-check and help", () => {
   assert.match(r.stdout, /152 renders OK/);
   const h = spawnSync(process.execPath, [path.join(REPO, "bin/oc-forge.mjs"), "help"], { encoding: "utf8" });
   assert.match(h.stdout, /auto:luna/);
+});
+
+test("any single agent can get its own model; inherit pins none; unknown names are refused", () => {
+  const dir = makeRepo();
+  install({ dir, target: "v1", model: "gw/luna" });
+  const home = path.join(dir, ".opencode/forge");
+  const r = reconfigureModels({ home, agents: { "forge-plan-critic": "anthropic/claude-sonnet-5-5", "forge-verifier": "inherit" } });
+  assert.equal(r.models.agents["forge-plan-critic"], "anthropic/claude-sonnet-5-5");
+  assert.match(read(path.join(dir, ".opencode/agents/forge-plan-critic.md")), /model: "anthropic\/claude-sonnet-5-5"/);
+  assert.match(read(path.join(dir, ".opencode/agents/forge-builder.md")), /model: "gw\/luna"/, "others keep the worker model");
+  assert.doesNotMatch(read(path.join(dir, ".opencode/agents/forge-verifier.md")), /\nmodel:/, "inherit → no pinned model");
+  assert.deepEqual(JSON.parse(read(path.join(home, "forge.json"))).models.agents, { "forge-plan-critic": "anthropic/claude-sonnet-5-5", "forge-verifier": "inherit" });
+  assert.throws(() => reconfigureModels({ home, agents: { "forge-nope": "x/y" } }), /Unknown agent "forge-nope"[\s\S]*forge-builder/);
+  install({ dir, target: "v1" });
+  assert.match(read(path.join(dir, ".opencode/agents/forge-plan-critic.md")), /model: "anthropic\/claude-sonnet-5-5"/, "kept on reinstall");
+});
+
+test("--agent takes name=model pairs separated by commas", async () => {
+  const { parseAgentModels } = await import("../forge/lib/install.mjs");
+  assert.deepEqual(parseAgentModels("forge-builder=ollama/qwen3-coder:30b, forge-plan-critic=anthropic/claude-sonnet-5-5"),
+    { "forge-builder": "ollama/qwen3-coder:30b", "forge-plan-critic": "anthropic/claude-sonnet-5-5" });
+  assert.throws(() => parseAgentModels("forge-builder"), /--agent expects name=model/);
 });

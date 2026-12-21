@@ -18,6 +18,9 @@ export const DEFAULTS = Object.freeze({
     // "inherit" = no pinned model: in the TUI the planner uses whatever model you pick with
     // /models; as a subagent it uses its caller's model. Or set "provider/model".
     planner: "inherit",
+    // Per-agent choices, e.g. { "forge-plan-critic": "anthropic/claude-sonnet-5-5", "forge-builder": "ollama/qwen3-coder:30b" }.
+    // Each wins over the role model above for that agent only ("inherit" pins none). Set with `forge models --agent`.
+    agents: {},
   },
   plan: {
     maxTasks: 40,
