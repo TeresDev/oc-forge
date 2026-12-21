@@ -426,3 +426,51 @@ test("plan patch keeps ids intact and rejects lists or unknown keys", () => {
   assert.notEqual(r3.code, 0);
   assert.match(r3.stderr, /only "tasks" and "contracts"/);
 });
+
+test("a retry may fix a file an earlier task wrote when the checks fail in it (instead of stalling)", () => {
+  const dir = makeRepo();
+  const plan = samplePlan();
+  // T2's check fails with an error that points into T1's file (as a type check across files would).
+  plan.tasks[1].acceptance = [{ id: "T2-AC1", description: "The project check passes for both files", check: { type: "command", run: "node check.mjs", expectExit: 0 } }];
+  const { runId } = newRunWithPlan(dir, plan);
+  writeFiles(dir, { "check.mjs": "import fs from 'node:fs';\nif (fs.readFileSync('src/sum.js','utf8').includes('BROKEN')) { console.error('src/sum.js:1: error: sum is broken'); process.exit(1); }\n" });
+  git(dir, "add", "-A"); git(dir, "commit", "-qm", "check script");
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+
+  // T1 passes its own check but leaves something only T2's check catches.
+  forge(dir, ["task", "start", runId, "T1"]);
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) { return a + b; } // BROKEN\n" });
+  forge(dir, ["task", "verify", runId, "T1"]);
+  assert.equal(forge(dir, ["task", "verdict", runId, "T1"]).json.status, "verified");
+  assert.equal(forge(dir, ["task", "commit", runId, "T1"]).code, 0);
+
+  // T2, attempt 1: fails in T1's file.
+  forge(dir, ["task", "start", runId, "T2"]);
+  writeFiles(dir, { "test/sum.test.js": "import { sum } from '../src/sum.js';\n" });
+  forge(dir, ["task", "verify", runId, "T2"]);
+  const v1 = forge(dir, ["task", "verdict", runId, "T2"]);
+  assert.equal(v1.json.status, "failed");
+  assert.deepEqual(forge(dir, ["run", "status", runId, "--json"]).json.tasks.T2.repairs, ["src/sum.js"]);
+
+  // Attempt 2: the brief allows the repair, and changing src/sum.js is in scope.
+  const s2 = forge(dir, ["task", "start", runId, "T2", "--json"]);
+  const brief = fs.readFileSync(path.join(dir, s2.json.briefPath), "utf8");
+  assert.match(brief, /## Files from earlier tasks you may fix\n[^\n]*\n- `src\/sum\.js`/);
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) { return a + b; }\n" });
+  const v2 = forge(dir, ["task", "verify", runId, "T2"]);
+  assert.deepEqual(v2.json.scopeProblems, []);
+  assert.equal(forge(dir, ["task", "verdict", runId, "T2"]).json.status, "verified");
+});
+
+test("files named in a failure that no done task wrote are not opened up", () => {
+  const dir = makeRepo();
+  const plan = samplePlan();
+  plan.tasks[0].acceptance = [{ id: "T1-AC1", description: "The project check passes for the helper", check: { type: "command", run: "node -e \"console.error('README.md:1 broken'); process.exit(1)\"", expectExit: 0 } }];
+  const { runId } = newRunWithPlan(dir, plan);
+  assert.equal(forge(dir, ["plan", "accept", runId]).code, 0);
+  forge(dir, ["task", "start", runId, "T1"]);
+  writeFiles(dir, { "src/sum.js": "export function sum(a, b) { return a + b; }\n" });
+  forge(dir, ["task", "verify", runId, "T1"]);
+  assert.equal(forge(dir, ["task", "verdict", runId, "T1"]).json.status, "failed");
+  assert.equal(forge(dir, ["run", "status", runId, "--json"]).json.tasks.T1.repairs, undefined);
+});

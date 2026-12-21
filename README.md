@@ -38,6 +38,9 @@ permissions and model gateway.
   decides the details, so the planner (usually your most expensive model) writes far less, and invents no values
   nobody asked for. The planner and critic fix problems with `forge plan patch` (one task at a time), never by
   rewriting the plan.
+* **No stalls on someone else's file.** When a task's checks fail in a file an earlier, finished task wrote (a type
+  error a later build check finds, say), the retry is allowed to fix that file. Its brief lists it under "Files from
+  earlier tasks you may fix". Before this, the retry could not touch it and the run stalled.
 * **It asks you instead of guessing.** The plan is what everything else runs off, so decisions only you can make are
   put to you: questions the planner raises before designing tasks, plan problems the critic says need you or that
   the planner could not fix in its revision rounds, and tasks that failed every attempt. The run pauses with numbered

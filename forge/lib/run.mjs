@@ -461,7 +461,8 @@ export function startTask(root, runId, taskId, cfg) {
 export function scopeReport(root, plan, state, task, cfg) {
   const ts = state.tasks[task.id];
   const pre = new Set(ts.preDirty ?? []);
-  const writes = new Set(writesOf(task).map(normPath));
+  // A retry may also fix files of earlier (done) tasks its checks failed in (ts.repairs, see verdictTask).
+  const writes = new Set([...writesOf(task), ...(ts.repairs ?? [])].map(normPath));
   // Files owned by other tasks that are in flight at the same time are not violations.
   const others = plan.tasks.filter((t) => t.id !== task.id && ["building", "verifying"].includes(state.tasks[t.id]?.status));
   const parallel = new Set(others.flatMap((t) => writesOf(t).map(normPath)));
@@ -595,6 +596,8 @@ export function verdictTask(root, runId, taskId, cfg) {
     ts.status = ts.attempts >= cfg.run.maxAttempts ? "blocked" : "failed";
     h.result = "failed";
     h.failures = failures;
+    const repairs = repairableFiles(plan, state, taskId, failures);
+    if (repairs.length) ts.repairs = [...new Set([...(ts.repairs ?? []), ...repairs])];
   }
   h.endedAt = nowIso();
   saveState(root, state);
@@ -630,6 +633,19 @@ export async function finishTask(root, runId, taskId, cfg) {
   }
   const c = commitTask(root, runId, taskId, cfg);
   return { status: "done", ...c, next: nextAction(root, runId, cfg) };
+}
+
+/**
+ * Files an earlier, finished task wrote that this task's failed checks name (e.g. a type error a later build
+ * check finds in them). The task can't pass without fixing them and their own task is done, so the retry may
+ * change them; otherwise the run stalls on a file nobody is allowed to touch.
+ */
+function repairableFiles(plan, state, taskId, failures) {
+  const text = failures.join("\n");
+  const own = new Set(writesOf(plan.tasks.find((t) => t.id === taskId)).map(normPath));
+  const done = plan.tasks.filter((t) => t.id !== taskId && state.tasks[t.id]?.status === "done");
+  const candidates = [...new Set(done.flatMap((t) => writesOf(t).map(normPath)))].filter((f) => !own.has(f));
+  return candidates.filter((f) => text.includes(f)).sort();
 }
 
 function failureNotes(v) {
@@ -813,7 +829,7 @@ ${list(task.files.create)}
 Modify:
 ${list(task.files.modify)}
 ${generatedOf(task).length ? `Generated (any file your commands produce under these globs; committed with the task):\n${list(generatedOf(task))}\n` : ""}
-## Read these first
+${ts.repairs?.length ? `## Files from earlier tasks you may fix\nYour checks failed in these files, which finished tasks wrote. Fix only what makes your checks fail, and keep their contracts.\n${list(ts.repairs)}\n\n` : ""}## Read these first
 ${list(task.files.read)}
 
 ## Steps
