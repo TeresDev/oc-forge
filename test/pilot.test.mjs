@@ -32,6 +32,8 @@ test("advance drives plan → critique (revise, approve) → build (with a BLOCK
   let r = advance(dir, runId);
   assert.deepEqual(agents(r), ["forge-planner"]);
   assert.match(r.launch[0].prompt, /Fix these validation errors/);
+  assert.match(r.launch[0].prompt, /forge(\.mjs)? plan patch/, "fixes are patches, not rewrites");
+  assert.match(r.launch[0].prompt, /do not rewrite the plan file/);
 
   // Valid plan → critic (on by default). Critic says revise → planner revises → critic again → approve → accept.
   fs.writeFileSync(planFile, JSON.stringify(samplePlan()));
@@ -41,6 +43,7 @@ test("advance drives plan → critique (revise, approve) → build (with a BLOCK
   r = advance(dir, runId);
   assert.deepEqual(agents(r), ["forge-planner"]);
   assert.match(r.launch[0].prompt, /Revise .*plan-critic issues[\s\S]*T2: The test check passes on an empty file \(suggestion: expect '# pass 1'\)/);
+  assert.match(r.launch[0].prompt, /plan patch/);
   const revised = samplePlan();
   revised.tasks[1].acceptance.push({ id: "T2-AC2", description: "The test file asserts the result of sum(2, 3)", check: { type: "file_contains", path: "test/sum.test.js", pattern: "sum\\(2, 3\\)" } });
   fs.writeFileSync(planFile, JSON.stringify(revised));

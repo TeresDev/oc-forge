@@ -39,8 +39,11 @@ Read the goal and the plan (`{{FORGE}} plan show <runId>`), the run folder's `ti
 - A check that would still pass with a wrong or empty implementation (e.g. only `file_exists`, a regex that matches a
   stub, a test command that runs no relevant test, `expectExit: 0` on a command that always exits 0).
 - Part of the goal (or a ticket criterion, or a PR thread) that no task delivers.
-- A task that cannot be done from its brief alone: it relies on a name, signature or decision defined elsewhere and
-  not repeated in its instructions; it contradicts another task; it needs a file it may not modify.
+- A task that cannot be done from its brief alone: it relies on a name, signature or decision that is neither in its
+  instructions nor in a contract it uses (or owns); it contradicts another task; it needs a file it may not modify.
+- A number, data set or file content the planner made up that nothing in the request asks for (tuning values, test
+  data, level layouts): it belongs to the builder, who reads the code. Missing implementation detail is NOT an
+  issue — builders read the listed files and decide the details; only shared names and formats must be fixed.
 - Wrong order: a task uses something a later task creates.
 - A task that is really two or more jobs, or a design decision left to the builder. Look hardest at tasks writing more
   than 6 files: one change spanning files is fine, several jobs in one task is not.

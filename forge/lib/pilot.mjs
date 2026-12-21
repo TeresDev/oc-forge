@@ -272,7 +272,11 @@ function planning(root, runId, cfg, state, F, notes) {
   const v = R.validateRunPlan(root, runId, cfg);
   if (v.errors.length) {
     if (rounds >= MAX_PLAN_ROUNDS) return { stop: true, reason: `The plan is still invalid after ${rounds} planning rounds:\n${formatValidation(v)}` };
-    return planner(`Fix these validation errors in \`${relPlan}\` (Forge run \`${runId}\`), then make \`${F} plan validate ${runId}\` pass:\n${formatValidation(v)}`);
+    return planner(
+      `Fix these validation errors in \`${relPlan}\` (Forge run \`${runId}\`). Fix with \`${F} plan patch ${runId}\` ` +
+        `(JSON on stdin: only the tasks or contracts named; \`${F} plan show ${runId} --task <id>\` to read one); do not rewrite the plan file. ` +
+        `It validates after each patch; finish when it prints PLAN VALID:\n${formatValidation(v)}`,
+    );
   }
   let acceptOpenCritique = false;
   if (R.critiqueNeeded(R.loadPlan(root, runId), cfg)) {
@@ -298,7 +302,8 @@ function planning(root, runId, cfg, state, F, notes) {
       }
       if (cr < MAX_CRITIQUE_ROUNDS && rounds < MAX_PLAN_ROUNDS + MAX_CRITIQUE_ROUNDS) {
         return planner(
-          `Revise \`${relPlan}\` (Forge run \`${runId}\`) to resolve these plan-critic issues, keeping \`${F} plan validate ${runId}\` passing:\n` +
+          `Revise \`${relPlan}\` (Forge run \`${runId}\`) to resolve these plan-critic issues with \`${F} plan patch ${runId}\` ` +
+            `(only the tasks or contracts involved; do not rewrite the plan file), keeping it valid:\n` +
             blocking.map((i) => `- ${i.taskId ? `${i.taskId}: ` : ""}${i.problem ?? i.issue ?? ""}${i.suggestion ? ` (suggestion: ${i.suggestion})` : ""}`).join("\n") +
             (forUser.length ? "\nThe user cannot be asked: decide the issues that need a user decision yourself, and list those decisions in your reply." : ""),
         );

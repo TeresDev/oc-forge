@@ -49,6 +49,13 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   assert.doesNotMatch(builder, /\{\{/);
 
   const planner = read(path.join(oc, "agents/forge-planner.md"));
+  // Lean plans: contracts defined once, fixes as patches, no pre-written code.
+  assert.match(planner, /"contracts"/);
+  assert.match(planner, /plan patch/);
+  assert.match(planner, /"forge\.mjs plan patch\*": allow|plan patch\*": allow/);
+  assert.doesNotMatch(planner, /Put contracts in both places/);
+  assert.doesNotMatch(planner, /\n\s+file is a good task; "the whole feature" is not\.\n/);
+  assert.match(read(path.join(oc, "agents/forge-plan-critic.md")), /a contract it uses/);
   assert.doesNotMatch(planner, /\nmodel:/, "inherit → no pinned model");
   assert.match(planner, /\nmode: subagent\n/);
   assert.doesNotMatch(planner, /\nhidden: true\n/, "reachable with @ and /forge-plan");
