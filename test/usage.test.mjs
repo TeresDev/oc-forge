@@ -198,3 +198,28 @@ process.exit(2);
   assert.equal(r.ok, true, r.reason);
   assert.equal(r.usage.byAgent["forge-planner"].cost, 0.07);
 });
+
+test("OpenCode 2.6 exports (type/agent/tokens/cost on the message, parts under content, sessionID) are read too", () => {
+  const u = aggregateUsage([{ info: { agent: "forge" }, messages: [
+    { type: "user", content: [] },
+    { type: "assistant", agent: "forge-planner", model: { providerID: "anthropic", id: "claude-sonnet-5-5" },
+      tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 1000, write: 50 } }, cost: 0.3, time: { created: 5000 }, content: [] },
+  ] }], { from: 0, to: 9000 });
+  assert.deepEqual(u.byAgent["forge-planner"], { messages: 1, input: 100, output: 25, cacheRead: 1000, cacheWrite: 50, cost: 0.3 });
+});
+
+test("OpenCode 2.6: subagent sessions are followed through state.metadata.sessionID", () => {
+  const dir = tmpDir();
+  const root = tmpDir();
+  const now = Date.now();
+  fs.writeFileSync(path.join(dir, "sessions.json"), JSON.stringify([{ id: "ses_root", directory: root, created: now, updated: now }]));
+  fs.writeFileSync(path.join(dir, "ses_root.json"), JSON.stringify({ info: {}, messages: [
+    { type: "assistant", agent: "forge", tokens: { input: 1, output: 1 }, cost: 0.001, time: { created: now }, content: [{ type: "tool", name: "subagent", state: { metadata: { sessionID: "ses_child" } } }] },
+  ] }));
+  fs.writeFileSync(path.join(dir, "ses_child.json"), JSON.stringify({ info: {}, messages: [
+    { type: "assistant", agent: "forge-plan-critic", tokens: { input: 10, output: 10 }, cost: 0.02, time: { created: now }, content: [] },
+  ] }));
+  const r = collectRunUsage({ root, since: new Date(now - 60_000).toISOString(), until: new Date(now + 60_000).toISOString(), opencode: fakeOpencode(dir), env: { FAKE_OC_DIR: dir } });
+  assert.equal(r.ok, true, r.reason);
+  assert.deepEqual(Object.keys(r.usage.byAgent).sort(), ["forge", "forge-plan-critic"]);
+});

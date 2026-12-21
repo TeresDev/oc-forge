@@ -3,7 +3,7 @@
 // model (default: Claude Haiku via ANTHROPIC_API_KEY), and reports wall time per phase, model calls, tokens and the
 // outcome (tasks done, tests passing, review result). Nothing leaves this machine except the model calls.
 //
-//   ANTHROPIC_API_KEY=... node test/bench/real-run.mjs [--model anthropic/claude-haiku-5-5] [--planner <model>] [--forge <oc-forge checkout>]
+//   ANTHROPIC_API_KEY=... node test/bench/real-run.mjs [--model anthropic/claude-haiku-5-5] [--planner <model>] [--main <model>] [--forge <oc-forge checkout>]
 //                                                     [--opencode <bin>] [--out <dir>] [--key-file <file>] [--label name]
 //
 // Everything runs in a throwaway folder with its own OpenCode config/data dirs; your own OpenCode setup is not used.
@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { collectRunUsage } from "../../forge/lib/usage.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = Object.fromEntries(
@@ -19,6 +20,8 @@ const args = Object.fromEntries(
 );
 const MODEL = args.model ?? "anthropic/claude-haiku-5-5";
 const PLANNER = args.planner ?? MODEL;
+// The orchestrating `forge` agent: pinned here, otherwise OpenCode uses its own default (often a free model).
+const MAIN = args.main ?? MODEL;
 const FORGE_SRC = path.resolve(args.forge ?? REPO);
 const BIN = args.opencode ?? process.env.OPENCODE_BIN ?? "opencode";
 const LABEL = args.label ?? path.basename(FORGE_SRC);
@@ -108,10 +111,12 @@ const versionOut = spawnSync(BIN, ["--version"], { cwd: work, env, encoding: "ut
 const V2 = Number(/(\d+)\./.exec(String(versionOut.stdout))?.[1] ?? 1) >= 2;
 
 // ---- run /forge
-console.log(`[${LABEL}] running /forge with ${MODEL} (planner ${PLANNER}) in ${work}`);
+console.log(`[${LABEL}] running /forge with ${MODEL} (planner ${PLANNER}, orchestrator ${MAIN}) in ${work}`);
 const t0 = Date.now();
 const result = await new Promise((resolve) => {
-  const runArgs = V2 ? ["run", "--standalone", "--agent", "forge", "--format", "json", IDEA] : ["run", "--dir", work, "--command", "forge", "--format", "json", IDEA];
+  const runArgs = V2
+    ? ["run", "--standalone", "--agent", "forge", "--model", MAIN, "--format", "json", IDEA]
+    : ["run", "--dir", work, "--command", "forge", "--model", MAIN, "--format", "json", IDEA];
   const child = spawn(BIN, runArgs, { cwd: work, env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   let err = "";
@@ -127,59 +132,21 @@ const wallSec = (Date.now() - t0) / 1000;
 fs.writeFileSync(path.join(OUT, "opencode-stdout.jsonl"), result.out);
 fs.writeFileSync(path.join(OUT, "opencode-stderr.txt"), result.err);
 
-// ---- model calls and tokens across every session (orchestrator + all subagents), from OpenCode's own storage
-const calls = { total: 0, byAgent: {}, costByAgent: {}, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: 0 };
-const exp = spawnSync(BIN, ["session", "list", "--format", "json", ...(V2 ? ["--standalone"] : [])], { cwd: work, env, encoding: "utf8" });
-let sessions = [];
-try {
-  sessions = JSON.parse(exp.stdout);
-} catch {
-  /* older OpenCode */
-}
-// `session list` shows root sessions only; subagent sessions are found through each task tool call's sessionId.
-const queue = sessions.map((s) => s.id);
-const seen = new Set();
-while (queue.length) {
-  const id = queue.shift();
-  if (seen.has(id)) continue;
-  seen.add(id);
-  // Export to a file: OpenCode truncates large exports written to a pipe.
-  const tmp = path.join(OUT, `export-${id}.json`);
-  const fd = fs.openSync(tmp, "w");
-  spawnSync(BIN, V2 ? ["session", "export", id, "--standalone"] : ["export", id], { cwd: work, env, stdio: ["ignore", fd, "ignore"] });
-  fs.closeSync(fd);
-  const text = fs.readFileSync(tmp, "utf8");
-  fs.rmSync(tmp, { force: true });
-  let data;
-  try {
-    data = JSON.parse(text.slice(text.indexOf("{")));
-  } catch {
-    continue;
-  }
-  for (const m of data.messages ?? []) {
-    for (const p of m.parts ?? []) {
-      const child = p.type === "tool" ? p.state?.metadata?.sessionId : null;
-      if (child) queue.push(child);
+// ---- tokens and cost per agent across every session (orchestrator + all subagents), read the same way Forge's
+// report does (forge/lib/usage.mjs of this checkout), so the benchmark and `report.md` always agree.
+const usageRun = collectRunUsage({ root: work, since: new Date(t0 - 60_000).toISOString(), until: new Date().toISOString(), opencode: BIN, env });
+const u = usageRun.ok ? usageRun.usage : null;
+const calls = u
+  ? {
+      total: u.total.messages,
+      byAgent: Object.fromEntries(Object.entries(u.byAgent).map(([a, v]) => [a, v.messages])),
+      costByAgent: Object.fromEntries(Object.entries(u.byAgent).map(([a, v]) => [a, Math.round(v.cost * 10000) / 10000])),
+      tokens: { input: u.total.input, output: u.total.output, cacheRead: u.total.cacheRead, cacheWrite: u.total.cacheWrite },
+      cost: Math.round(u.total.cost * 1000) / 1000,
+      sessions: u.sessions,
+      unreadable: u.unreadable,
     }
-  }
-  for (const m of data.messages ?? []) {
-    if (m.info?.role !== "assistant") continue;
-    const steps = (m.parts ?? []).filter((p) => p.type === "step-finish");
-    const n = Math.max(1, steps.length);
-    calls.total += n;
-    const agent = m.info.agent ?? m.info.mode ?? "?";
-    calls.byAgent[agent] = (calls.byAgent[agent] ?? 0) + n;
-    const t = m.info.tokens ?? {};
-    calls.tokens.input += t.input ?? 0;
-    calls.tokens.output += t.output ?? 0;
-    calls.tokens.cacheRead += t.cache?.read ?? 0;
-    calls.tokens.cacheWrite += t.cache?.write ?? 0;
-    calls.cost += m.info.cost ?? 0;
-    calls.costByAgent[agent] = Math.round(((calls.costByAgent[agent] ?? 0) + (m.info.cost ?? 0)) * 10000) / 10000;
-  }
-}
-calls.sessions = seen.size;
-calls.cost = Math.round(calls.cost * 1000) / 1000;
+  : { total: 0, byAgent: {}, costByAgent: {}, tokens: {}, cost: 0, sessions: 0, error: usageRun.reason };
 
 // ---- Forge's own timeline
 const runsDir = path.join(work, ".forge/runs");

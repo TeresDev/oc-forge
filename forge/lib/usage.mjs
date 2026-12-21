@@ -13,6 +13,30 @@ const empty = () => ({ messages: 0, input: 0, output: 0, cacheRead: 0, cacheWrit
 const round = (n) => Math.round(n * 1e6) / 1e6;
 
 /**
+ * One message in either export format: OpenCode ≤2.5 nests role/agent/tokens/cost under `info` with `parts`;
+ * 2.6 puts `type`, `agent`, `tokens`, `cost` and `time` on the message and its parts under `content`.
+ */
+function readMessage(m) {
+  const info = m?.info ?? {};
+  return {
+    role: info.role ?? m?.type,
+    agent: info.agent ?? m?.agent ?? info.mode ?? "unknown",
+    tokens: info.tokens ?? m?.tokens ?? {},
+    cost: info.cost ?? m?.cost ?? 0,
+    at: info.time?.created ?? m?.time?.created,
+    parts: m?.parts ?? (Array.isArray(m?.content) ? m.content : []),
+    child: m?.metadata?.childID,
+  };
+}
+
+/** Subagent session ids a message's tool calls launched (both export formats). */
+function childSessions(m) {
+  const msg = readMessage(m);
+  const ids = msg.parts.filter((p) => p?.type === "tool").map((p) => p.state?.metadata?.sessionId ?? p.state?.metadata?.sessionID).filter(Boolean);
+  return msg.child ? [...ids, msg.child] : ids;
+}
+
+/**
  * Sum assistant messages' tokens and cost from session exports, grouped by agent. With a window, only messages
  * created inside it count (a long session that spans several runs is split between them, not counted in each).
  */
@@ -20,12 +44,12 @@ export function aggregateUsage(exports, { from = -Infinity, to = Infinity } = {}
   const byAgent = {};
   const total = empty();
   for (const data of exports) {
-    for (const m of data?.messages ?? []) {
-      if (m?.info?.role !== "assistant") continue;
-      const at = m.info.time?.created;
-      if (typeof at === "number" && (at < from || at > to)) continue;
-      const agent = m.info.agent ?? m.info.mode ?? "unknown";
-      const t = m.info.tokens ?? {};
+    for (const raw of data?.messages ?? []) {
+      const m = readMessage(raw);
+      if (m.role !== "assistant") continue;
+      if (typeof m.at === "number" && (m.at < from || m.at > to)) continue;
+      const agent = m.agent;
+      const t = m.tokens;
       const row = (byAgent[agent] ??= empty());
       for (const target of [row, total]) {
         target.messages += 1;
@@ -33,7 +57,7 @@ export function aggregateUsage(exports, { from = -Infinity, to = Infinity } = {}
         target.output += (t.output ?? 0) + (t.reasoning ?? 0); // reasoning is billed as output
         target.cacheRead += t.cache?.read ?? 0;
         target.cacheWrite += t.cache?.write ?? 0;
-        target.cost = round(target.cost + (m.info.cost ?? 0));
+        target.cost = round(target.cost + (m.cost ?? 0));
       }
     }
   }
@@ -115,12 +139,7 @@ export function collectRunUsage({ root, since, until, opencode = process.env.FOR
           continue;
         }
         exports.push(data);
-        for (const m of data.messages ?? []) {
-          for (const p of m.parts ?? []) {
-            const child = p?.type === "tool" ? p.state?.metadata?.sessionId : null;
-            if (child) queue.push(child);
-          }
-        }
+        for (const m of data.messages ?? []) queue.push(...childSessions(m));
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
