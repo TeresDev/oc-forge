@@ -49,6 +49,10 @@ test("project install for OpenCode v1: agents, commands, runtime, models", () =>
   assert.doesNotMatch(builder, /\{\{/);
 
   const planner = read(path.join(oc, "agents/forge-planner.md"));
+  // A denied shell command must not read as "no shell at all" (OpenCode 2.6 says only "Permission denied: shell").
+  const orchestratorPrompt = read(path.join(oc, "agents/forge.md"));
+  assert.match(orchestratorPrompt, /A denied\s+command means only that command is not allowed/);
+  assert.match(orchestratorPrompt, /Do not\s+explore the repository yourself/);
   // Lean plans: contracts defined once, fixes as patches, no pre-written code.
   assert.match(planner, /"contracts"/);
   assert.match(planner, /plan patch/);

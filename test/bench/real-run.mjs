@@ -77,6 +77,9 @@ if (IN_PLACE) {
   git("commit", "-qm", "shop");
 }
 
+// The commit the run starts from (projects may use main, master or anything else).
+const BASE_SHA = sh(work, "git", ["rev-parse", "HEAD"]).trim();
+
 // ---- isolated OpenCode
 const env = { ...process.env, FORGE_MEMORY: "off", FORGE_OPENCODE_BIN: BIN, OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1", OPENCODE_DISABLE_DEFAULT_PLUGINS: "1", PWD: work };
 // Room to write after thinking: adaptive-thinking models can otherwise spend the whole output budget reasoning.
@@ -188,7 +191,7 @@ const report = {
   runStatus: state?.status ?? "no run",
   review: reviewMeta ? { status: reviewMeta.status, counts: reviewMeta.counts } : null,
   testsPass: tests.status === 0,
-  commits: sh(work, "git", ["log", "--oneline", "main..HEAD"]).trim().split("\n").filter(Boolean),
+  commits: sh(work, "git", ["log", "--oneline", `${BASE_SHA}..HEAD`]).trim().split("\n").filter(Boolean),
   out: OUT,
 };
 fs.writeFileSync(path.join(OUT, "report.json"), JSON.stringify(report, null, 2));
